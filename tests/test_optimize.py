@@ -277,3 +277,11 @@ def test_duplicates_are_removed(U):
     r = O.optimize(U, O.Params(turnover=0.6, pair_threshold=0.5, pair_weight=60.0))
     d0, d1 = O.duplicates(U, base.w, 0.5), O.duplicates(U, r.w, 0.5)
     assert d1["quota"].sum() <= d0["quota"].sum() + 1e-9
+
+
+def test_commodity_etc_is_not_neutral_esg():
+    from types import SimpleNamespace
+    import pandas as pd
+    pp = SimpleNamespace(securities=pd.DataFrame({"name": ["INVESCO BLOOMBERG COMMODITY", "INVESCO PHYSICAL GOLD ETC"]}, index=["c", "g"]),
+                         taxonomies={"Sustainability": {"c": [(("ETC",), 1.0)], "g": [(("ETC",), 1.0)]}})
+    assert O._esg(pp, "c") == O.ESG_UNK and O._esg(pp, "g") == O.ESG_NEUTRAL

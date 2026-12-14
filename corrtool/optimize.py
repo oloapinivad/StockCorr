@@ -7,6 +7,7 @@ NON è consulenza finanziaria: usa correlazioni passate, ignora costi e tasse. N
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 
@@ -75,6 +76,9 @@ def _kind_mix(pp: PPData, uid: str) -> dict[str, float]:
     return {k: v / tot for k, v in mix.items()} if tot else {}
 
 
+COMMODITY_RE = re.compile(r"commodit|energy|oil|crude|petrol|gas\b|materie prime", re.I)
+
+
 def _esg(pp: PPData, uid: str) -> str:
     asg = pp.taxonomies.get("Sustainability", {}).get(uid, [])
     top = asg[0][0][0] if asg and asg[0][0] else ""
@@ -83,6 +87,9 @@ def _esg(pp: PPData, uid: str) -> str:
     if top == "C":
         return ESG_NO
     if top in ("Bond", "ETC"):
+        # indici di materie prime/energia: includono petrolio e gas (non «fossil free») e non hanno etichetta SFDR → non valutato, non aumenta
+        if top == "ETC" and COMMODITY_RE.search(str(pp.securities.loc[uid, "name"])):
+            return ESG_UNK
         return ESG_NEUTRAL
     return ESG_UNK
 
