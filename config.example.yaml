@@ -1,0 +1,82 @@
+# StockCorr - configurazione di ESEMPIO.
+# Copia questo file in config.yaml per personalizzarlo (l'app lo fa da sola se salvi il portafoglio dalla pagina
+# «Il mio portafoglio»). Il portafoglio qui sotto è solo dimostrativo: sostituiscilo con il tuo.
+# Tutti i prezzi sono in EUR (quotazioni europee). I ticker sono quelli di Yahoo Finance.
+
+# File di Portfolio Performance (facoltativo): serve solo per i titoli senza ticker Yahoo (es. BTP, con source: pp).
+# Lascialo vuoto se non lo usi. Si legge senza mai modificarlo.
+portfolio_performance_file: null
+
+# Parametri statistici
+analysis:
+  alpha: 0.01               # test bilaterale: 0.01 = 99%
+  min_history_weeks: 52     # sotto un anno di storia il titolo non viene valutato
+  window_2y_weeks: 104      # finestra "ultimi 2 anni" (dati settimanali)
+  window_6m_days: 126       # finestra "ultimi 6 mesi" (dati giornalieri, circa 126 sedute)
+  rolling_weeks: 26         # correlazione mobile nei grafici
+  redundancy_threshold: 0.8 # analisi portafoglio: coppie con correlazione >= soglia sono ridondanti
+  require_spearman: false   # analisi portafoglio: richiedi che anche Spearman superi la soglia
+  add_weights: [0.05]       # peso di prova per l'effetto sul portafoglio (l'app usa sempre il 5%)
+  cache_max_age_hours: 20   # dopo quante ore riscaricare i prezzi
+
+# Indici di riferimento: uno per ogni rischio
+references:
+  - key: ACWI
+    name: "ACWI SRI (azioni globali, coperto EUR)"
+    isin: IE00BDR55927
+    ticker: AWSRIE.SW
+    asset_class: azioni
+  - key: GOV710
+    name: "Governativi euro 7-10 anni (tassi)"
+    isin: IE00B1FZS830
+    ticker: IBGM.MI
+    asset_class: obbligazioni
+  - key: EUROAGG
+    name: "Euro Aggregate (tassi + credito)"
+    isin: IE00B3DKXQ41
+    ticker: IEAG.MI
+    asset_class: obbligazioni
+  - key: GOLD
+    name: "Oro"
+    isin: IE00B579F325
+    ticker: SGLD.MI
+    asset_class: altro
+  - key: COMMOD
+    name: "Commodity (inflazione ed energia)"
+    isin: IE00BD6FTQ80
+    ticker: CMOD.MI
+    asset_class: altro
+  - key: UST
+    name: "Treasury USD 3-7 anni (dollaro e tassi USA)"
+    isin: IE00B3VWN393
+    ticker: CSBGU7.MI
+    asset_class: obbligazioni
+
+# Liquidità di riferimento: serve a calcolare il rendimento per unità di rischio (indice di Sharpe).
+# Non entra nelle correlazioni (volatilità ~0). Per non usarla: `cash: null`.
+cash: {name: "XEON", ticker: XEON.MI}
+
+# Riferimento usato per la correlazione nelle settimane negative e per il beta azionario
+equity_reference: ACWI
+# Riferimento usato per la sensibilità ai tassi
+rates_reference: GOV710
+
+# Criterio del progetto: portafoglio ESG/SRI e fossil free (vedi README, «Criterio ESG»).
+# Portafoglio (pesi in %, devono sommare circa 100). Dimostrativo: sostituiscilo con il tuo.
+# asset_class: azioni | obbligazioni | altro (oro, commodity, monetario): serve a raggruppare la matrice.
+# source: "yahoo" (serve ticker) oppure "pp" (prezzi dal file di Portfolio Performance, per ISIN).
+# Per avere l'indice di Sharpe serve una posizione monetaria con ticker XEON.MI (chiave «XEON»): altrimenti è n.d.
+portfolio:
+  - {name: "ACWI SRI",        isin: IE00BDR55927, ticker: AWSRIE.SW, weight: 35, asset_class: azioni}
+  - {name: "Europe SRI",      isin: IE00B52VJ196, ticker: IESE.MI,   weight: 10, asset_class: azioni}
+  - {name: "Euro Aggregate",  isin: IE00B3DKXQ41, ticker: IEAG.MI,   weight: 25, asset_class: obbligazioni}
+  - {name: "Corp PAB 3-5Y",   isin: LU2008761053, ticker: SRIC5.MI,  weight: 10, asset_class: obbligazioni}
+  - {name: "High Yield SRI",  isin: LU2244386053, ticker: HYSRI.MI,  weight: 5,  asset_class: obbligazioni}
+  - {name: "Oro",             isin: IE00B579F325, ticker: SGLD.MI,   weight: 5,  asset_class: altro}
+  - {name: "XEON",            isin: LU0290358497, ticker: XEON.MI,   weight: 10, asset_class: altro}
+
+# ISIN già risolti (la ricerca su Yahoo per ISIN non è affidabile). L'app aggiunge qui le scelte confermate
+# nel file isin_map.yaml; questi sono quelli verificati a mano l'11/12/2026.
+known_isins:
+  IE00BJ5JNZ06: CBUF.DE    # iShares MSCI World Health Care Sector Advanced (WHCS)
+  FR0010754200: C3M.PA     # Amundi Euro Government Bond 0-6M

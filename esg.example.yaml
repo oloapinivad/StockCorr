@@ -1,0 +1,10 @@
+# Rating ESG inseriti a mano (chiave = ISIN). Tutti i campi sono facoltativi.
+# Fonti: MSCI ESG Ratings (scala CCC..AAA), Sustainalytics (rischio ESG: più basso = meglio),
+# Morningstar (globi 1..5). Annota sempre la data di lettura.
+#
+# IE00BDR55927:
+#   msci: AA
+#   sustainalytics: 18.5
+#   morningstar: 4
+#   data: 2026-12-12
+#   nota: "rating del fondo/indice"

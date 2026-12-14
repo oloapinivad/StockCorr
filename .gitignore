@@ -1,0 +1,13 @@
+# dati personali: non vanno condivisi
+config.yaml
+portfolio.yaml
+isin_map.yaml
+esg.yaml
+history.json
+cache/
+# tecnici
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+dist/

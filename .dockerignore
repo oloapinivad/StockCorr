@@ -1,0 +1,10 @@
+.venv
+cache
+history.json
+portfolio.yaml
+config.yaml
+isin_map.yaml
+esg.yaml
+.pytest_cache
+__pycache__
+dist

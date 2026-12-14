@@ -1,0 +1,114 @@
+# StockCorr
+
+Strumento per decidere se un titolo ha senso nel **tuo** portafoglio. Scrivi un ISIN e ottieni, in quest'ordine:
+
+1. **Il giudizio**: «Ha senso nel tuo portafoglio?», su cinque livelli (da «Non ha senso» a «Ha molto senso»),
+   con i sei verdetti (i primi quattro formano la sintesi; rendimento per rischio e calo massimo sono contesto) e la verifica che regga su periodi diversi (1 anno, 3, 5, massimo).
+2. **I numeri chiave**: volatilità, beta, sensibilità ai tassi, effetto sul rischio del portafoglio.
+3. **I dettagli**: grafici di performance, correlazioni, beta, profilo ESG, confronto tra più titoli, matrice.
+
+Ogni indicatore ha il pulsante **ⓘ Come si legge** (cosa misura, come si legge, limiti) e c'è una pagina **Guida**.
+Interfaccia in italiano. Tutto gira sul tuo computer: nessun account, nessun server tuo.
+
+> **Non è una consulenza finanziaria.** Sono misure statistiche sui rendimenti passati; non prevedono il futuro e non
+> tengono conto di costi, tasse, orizzonte e scopo del titolo.
+
+## Avvio rapido
+
+Serve solo **Python 3.10 o superiore** ([python.org](https://www.python.org/downloads/)) e una connessione internet.
+
+| Sistema | Come |
+|---|---|
+| macOS | doppio clic su `start.command` (la prima volta: tasto destro → Apri) |
+| Linux | `./start.sh` |
+| Windows | doppio clic su `start.bat` |
+| Docker | `docker build -t stockcorr . && docker run -p 8501:8501 -v stockcorr-data:/data stockcorr` |
+
+Il primo avvio crea l'ambiente e installa le librerie (qualche minuto), poi si apre il browser su
+<http://localhost:8501>. Per chiudere: `Ctrl+C` nel terminale.
+
+Installazione manuale: `python -m venv .venv`, attivalo, `pip install -r requirements.txt`, `streamlit run app.py`.
+
+## Primi passi
+
+1. Vedrai un **portafoglio di esempio** (avviso a sinistra). Vai in **Il mio portafoglio** e inserisci le tue posizioni:
+   nome, ISIN, peso in %, classe (azioni / obbligazioni / altro). Il pulsante **Trova i ticker dagli ISIN** cerca la
+   quotazione su Yahoo Finance; controllala, poi **Salva**. Il portafoglio è salvato in `portfolio.yaml`.
+2. **Valuta un titolo**: incolla un ISIN (o un ticker Yahoo, anche più di uno separati da virgola).
+3. **Portafoglio**: sovrapposizioni tra le tue posizioni, contributo di ciascuna al rischio, e ogni posizione valutata
+   «a ritroso» (come se non l'avessi: avrebbe senso aggiungerla?).
+
+Impostazioni avanzate (riferimenti, soglie, finestre) in `config.yaml`: copia `config.example.yaml`, che è commentato.
+
+## Come si legge il giudizio
+
+Sei verdetti, ciascuno da −2 a +2. La sintesi è la media dei **primi quattro**; gli ultimi due guardano solo al passato e sono mostrati come contesto:
+**diversificazione** (correlazione con il portafoglio), **sovrapposizione** (correlazione con la singola posizione più
+simile), **rischio del portafoglio** (effetto sulla volatilità con il 5% del titolo), **ribassi azionari**
+(quanto segue l'azionario quando scende), **rendimento per rischio** e **calo massimo**.
+Per azioni e obbligazioni il confronto è con il riferimento della loro classe (ACWI / Euro Aggregate), non con
+l'intero portafoglio. La regola di ogni verdetto compare passando il mouse sulla scheda.
+
+Attenzione a due cose, entrambe segnalate dall'app:
+- **Rendimento per rischio e calo massimo guardano il passato** e non entrano nella sintesi (il periodo di default è 3 anni). La riga
+  «Lo stesso giudizio su altri periodi» mostra se il giudizio è stabile; se cambia molto, non fidarti della sintesi.
+- Un titolo che **duplica** una posizione che hai già (correlazione ≥ soglia, 0,80 di default) non può ottenere più
+  di «Poco sensato», qualunque sia il resto.
+
+## Criterio ESG
+
+Lo strumento nasce per un portafoglio **ESG/SRI e fossil free**: i riferimenti predefiniti sono indici SRI e ogni
+titolo mostra l'etichetta **SFDR art. 8/9**, TER e composizione (paesi, settori, prime partecipazioni), più i rating
+ESG che annoti in `esg.yaml`. L'etichetta SFDR dichiara che il prodotto considera criteri ESG, ma **non** è un punteggio
+e non garantisce l'assenza di combustibili fossili: controlla composizione e rating. Il criterio è informativo, non
+entra nella sintesi «Ha senso nel tuo portafoglio?». Se il tuo vincolo è diverso, cambia riferimenti e portafoglio in `config.yaml`.
+
+## Dati e privacy
+
+- Prezzi: **Yahoo Finance** (libreria `yfinance`, prezzi in euro con dividendi reinvestiti). Scheda dei fondi
+  (SFDR, TER, composizione): pagina pubblica di **justETF**, letta con cache di 30 giorni. Sono fonti gratuite e non
+  ufficiali: possono cambiare o fermarsi; l'app lo segnala invece di inventare dati. Rispetta i loro termini d'uso.
+- Rating ESG (MSCI, Sustainalytics, Morningstar): non esistono fonti gratuite; si annotano a mano in `esg.yaml`
+  (modello: `esg.example.yaml`).
+- Verso internet partono solo le richieste di prezzi e ricerca ISIN. Il tuo portafoglio **non** viene inviato a nessuno.
+- Titoli senza ticker Yahoo (es. BTP): si possono leggere dal file di [Portfolio Performance](https://www.portfolio-performance.info/)
+  (`portfolio_performance_file` in `config.yaml`; il file è solo letto).
+
+I tuoi dati stanno accanto all'app: `config.yaml`, `portfolio.yaml`, `esg.yaml`, `isin_map.yaml`, `history.json`, `cache/`.
+Con la variabile `STOCKCORR_HOME=/percorso` li tieni altrove (è ciò che fa Docker con `/data`).
+
+## Metodo (non cambiarlo alla leggera)
+
+Prezzi in EUR su quotazioni europee; rendimenti logaritmici; storico e 2 anni settimanali (venerdì), 6 mesi giornalieri.
+La settimana in corso, se non è finita, non entra nei calcoli. Test bilaterale (99% di default; 95% dalla barra
+laterale): una correlazione non significativa va letta come zero. Con meno di 52 settimane di storia il titolo non va
+valutato. Portafoglio ribilanciato ogni giorno, pesi rinormalizzati sui titoli con dati. Dettagli e limiti di ogni
+indicatore nella pagina **Guida**.
+
+## Da terminale
+
+```bash
+python -m corrtool IE00BJ5JNZ06                    # un titolo
+python -m corrtool IE00BJ5JNZ06 FR0010754200       # più titoli
+python -m corrtool IE00BJ5JNZ06 --ticker CBUF.DE   # forza la quotazione
+```
+
+## Se qualcosa non va
+
+| Sintomo | Causa probabile |
+|---|---|
+| «Non riesco a caricare i prezzi…» | niente internet, oppure un ticker non esiste più: controllalo in «Il mio portafoglio» |
+| «Nessuna quotazione trovata» | Yahoo non conosce l'ISIN: scrivi direttamente il ticker (es. `IEAG.MI`) |
+| Dati vecchi | premi «Riscarica tutti i prezzi» nella barra laterale (la cache dura 20 ore) |
+| Il titolo non viene valutato | meno di 52 settimane di storia |
+| «già nel tuo portafoglio» | è una tua posizione: usa «Valuta a ritroso», che la confronta con il portafoglio senza di lei |
+
+## Sviluppo
+
+```bash
+pip install -r requirements-dev.txt && pytest -q          # test senza rete
+python tools/make_package.py                              # dist/StockCorr-<data>.zip da condividere
+```
+
+Il pacchetto contiene solo il codice (elenco bianco): mai il tuo portafoglio, la cronologia o la cache.
+Struttura e scelte di progetto: `CLAUDE.md`. Esito della revisione del codice: `AUDIT.md`.

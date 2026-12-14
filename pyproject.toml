@@ -1,0 +1,19 @@
+[project]
+name = "corrtool"
+version = "0.2.0"
+description = "StockCorr: valuta se un titolo ha senso nel tuo portafoglio (correlazioni, beta, rischio)"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[project.scripts]
+corrtool = "corrtool.cli:main"
+
+[tool.setuptools]
+packages = ["corrtool"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

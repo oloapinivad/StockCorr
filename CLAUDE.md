@@ -1,0 +1,87 @@
+# CLAUDE.md – StockCorr
+
+Strumento per un investitore privato italiano che valuta nuovi titoli rispetto al proprio portafoglio.
+Interfaccia e testi in italiano.
+
+## Criterio ESG (parte del progetto)
+Il portafoglio di riferimento segue un vincolo **ESG/SRI, fossil free**. Per questo i riferimenti di default sono
+indici SRI (es. ACWI SRI), la scheda di ogni titolo mostra l'etichetta SFDR art. 8/9 (justETF), TER e composizione,
+e i rating MSCI / Sustainalytics / Morningstar si annotano in `esg.yaml`. L'etichetta SFDR non è un punteggio e non
+garantisce l'esclusione dei fossili: la verifica va fatta sulla composizione e sui rating. Il criterio oggi è
+informativo (non entra nella sintesi del giudizio); non rimuoverlo né nasconderlo senza chiedere.
+
+## Struttura
+- Configurazione e dati utente: `config.yaml` (riferimenti, parametri, `cash`, portafoglio iniziale) se esiste, altrimenti
+  `config.example.yaml` (portafoglio dimostrativo, `is_example()`); `portfolio.yaml` (scritto dalla pagina «Il mio portafoglio»,
+  `save_portfolio`/`validate_portfolio`) ha la precedenza sul portafoglio di config.yaml. Tutti i dati utente (config, portfolio,
+  isin_map, esg.yaml, history.json, cache/) stanno in `DATA` = `$STOCKCORR_HOME` o cartella del progetto (`corrtool/config.py`).
+  `config_signature()` è la chiave che invalida le cache Streamlit quando l'utente cambia questi file.
+  Ogni posizione ha `asset_class` (azioni | obbligazioni | altro) che raggruppa le matrici.
+  La liquidità per lo Sharpe è `cash:` (default XEON.MI), caricata in `refs["CASH"]` senza etichetta: non è un riferimento di correlazione.
+- `corrtool/prices.py`: Yahoo via yfinance con cache CSV in `cache/prices/`; lettore XML di Portfolio
+  Performance (prezzi × 10^8, si legge SOLO, mai scrivere su quel file).
+- `corrtool/resolve.py`: ISIN → ticker (ricerca Yahoo poco affidabile, vedi docstring); scelte salvate in `isin_map.yaml`.
+- `corrtool/stats.py`: rendimenti, correlazione con test t e intervallo di Fisher, beta, portafoglio, effetto sulla volatilità.
+- `corrtool/evaluate.py`: `evaluate()` produce un `Report`; `Report.reading()` è la lettura automatica.
+- `corrtool/redundancy.py`: analisi del portafoglio: coppie con correlazione >= soglia (`analysis.redundancy_threshold`,
+  default 0,8, significative) e candidato da rivedere = posizione di peso minore; niente rete.
+- `corrtool/stats.py` comprende anche: `beta_ci` (beta con IC, R², rischio proprio), `beta_split` (ribassi/rialzi),
+  `beta_joint` (azioni+tassi), `risk_contributions` (quota di varianza e beta verso portafoglio per posizione),
+  `perf_stats`/`aligned_window`/`rebased`/`capture` (performance a confronto, calo massimo, Sharpe vs XEON).
+- `corrtool/glossary.py`: spiegazione di OGNI indicatore (cosa misura, come si legge, attenzione) + letture dinamiche.
+  Un nuovo indicatore in UI va aggiunto qui (`TERMS`) e collegato al pulsante «Come si legge» (`C.section(..., [chiavi])`).
+- `corrtool/quickview.py`: «Colpo d'occhio»: 6 verdetti su 5 livelli (−2..+2), tra cui «Sovrapposizione» (correlazione più alta con una singola posizione, `S.overlaps`; oltre `redundancy_threshold` = warning in `overlap_alert` e sintesi al massimo «Poco sensato»). La correlazione con il portafoglio intero pesa al massimo −1. Giudizio PER RUOLO: rischio, ribassi, rendimento per rischio e calo massimo di azioni/obbligazioni si confrontano con il riferimento della classe (ACWI / Euro Aggregate; `role_info` in `app.py`; per i candidati il ruolo è dedotto dalla correlazione), la sovrapposizione conta solo con posizioni di peso uguale o maggiore (`overlap_pool`). Se cambia la regola dei verdetti incrementare `VERDICT_VERSION` (cache dei colori) con soglie dichiarate in `rule`, più
+  `summarize()` (media → «Non ha senso» … «Ha molto senso»). Cambiare le soglie qui e aggiornare il test.
+- `corrtool/etfinfo.py`: scheda ETF da justETF (SFDR, TER, n. titoli, top 10, paesi, settori), cache in `cache/esg/`. TrackInsight non è usabile (SPA con protezione anti-bot).
+- `corrtool/esg.py`: profilo ESG. SFDR (art. 8/9) letto dalla pagina pubblica justETF con cache in `cache/esg/`; rating MSCI/Sustainalytics/Morningstar
+  inseriti a mano in `esg.yaml` (chiave ISIN), nessuna API gratuita. Mostrato in `esg_panel` (pagina posizione) e nella tabella ESG di «Portafoglio».
+- `corrtool/history.py`: ultimi 20 titoli valutati in `history.json` (mostrati come pulsanti sopra il campo ISIN di «Valuta un titolo»).
+- Leggibilità: testi grigi MUTED/FAINT in `ui/theme.py` hanno contrasto >= 4,5:1 anche sui box grigi; font minimo 12px (HTML) e 11px (grafici).
+- `ui/`: `theme.py` (palette, CSS, scala colori), `components.py` (KPI, tabelle HTML, barra IC, spiegazioni),
+  `charts.py` (Plotly). `app.py` ha tre pagine: Valuta un titolo (Panoramica, Correlazioni, Beta e rischio,
+  Confronto, Matrice), Portafoglio, Guida.
+- Validazione a ritroso: in «Portafoglio» ogni posizione è un pulsante (`st.session_state.pos`) che apre `page_position()`:
+  la posizione è valutata con le stesse schede di «Valuta un titolo» contro il portafoglio SENZA di lei
+  (`S.portfolio_without`, pesi rinormalizzati). `SUBJ`/`subj()` in `app.py` forniscono la serie del soggetto.
+- Schede KPI cliccabili: `C.kpis` accetta una destinazione (`"ancora"` o `("scheda", "ancora")`), `C.section(..., anchor=)` crea
+  l'ancora, `C.enable_links()` installa il gestore JS (cambia scheda e scorre). Periodo del giudizio condiviso: `st.session_state.vperiod`.
+- `corrtool/cli.py`: `python -m corrtool ISIN ...`
+- `app.py`: app Streamlit con `st.navigation(position="top")`: pagine Valuta un titolo (`/valuta`), Portafoglio, Il mio
+  portafoglio (editor), Guida. Struttura top-down: `summary_block()` = giudizio (sintesi + 6 verdetti + `stability_strip`
+  sui 4 periodi) + numeri chiave; sotto, le schede Grafici / Correlazioni / Beta / Profilo ESG / Confronto (solo con più titoli) / Matrice.
+  **`judge()` è l'unica funzione che calcola il giudizio** (usata da scheda, posizioni a ritroso, colori del portafoglio): non
+  duplicare la logica. Un titolo già in portafoglio non si valuta come candidato (correlazione con se stesso): rimanda alla valutazione a ritroso.
+  I parametri di analisi nella barra valgono per la sessione; i default sono in `config.yaml`.
+  Tema chiaro pastello in `.streamlit/config.toml` (riavviare Streamlit se cambia); scala colori `SCALE` in `app.py`:
+  verde acqua (r<0), crema (0), giallo/albicocca/rosa/malva (r>0).
+- `tests/`: test senza rete (dati sintetici, PP finto, ricerca simulata). Tenerli senza rete. `tests/test_audit.py` copre coerenza dei giudizi, settimana incompleta e configurazione portabile.
+- Distribuzione: `tools/make_package.py` (zip a elenco bianco, nessun dato personale); `start.sh|command|bat`, `Dockerfile`. Dopo modifiche ai file
+  da distribuire, aggiornare l'elenco in `tools/make_package.py`.
+
+## Scelte di metodo (non cambiarle senza chiedere)
+- Prezzi in EUR, quotazioni europee. Rendimenti logaritmici.
+- La settimana in corso (venerdì nel futuro) non entra nei rendimenti settimanali (`stats.weekly_returns`).
+- Storico totale e 2 anni: settimanali (W-FRI). 6 mesi: giornalieri, allineati sulle date comuni.
+- Test bilaterale, alpha 0,01 di default. Non significativo = da leggere come zero (grigio).
+- Meno di 52 settimane di storia: il titolo non va valutato (avviso).
+- Portafoglio: ribilanciamento giornaliero, pesi rinormalizzati sui titoli con dati quel giorno.
+- XEON non è un riferimento: volatilità ~0, correlazioni sempre ~0. Il rischio tassi lo misura IBGM (governativi 7-10).
+
+- Performance a confronto: prezzi EUR corretti per i dividendi (yfinance `auto_adjust=True`) = al netto dei costi del fondo,
+  prima di imposte. Serie sulle sole date comuni di titolo, portafoglio, ACWI, Euro Aggregate, XEON. XEON = liquidità
+  per l'indice di Sharpe. Contributo al rischio: periodo comune, escluse le posizioni con meno di 104 settimane.
+
+## Prima cosa da fare in una nuova sessione
+1. `pip install -r requirements.txt`, poi `pytest -q`.
+2. `python -m corrtool IE00BJ5JNZ06` per provare con dati veri (la prima versione è stata scritta senza accesso
+   a Yahoo: verificare che yfinance restituisca le serie attese, in particolare AWSRIE.SW, IBGM.MI, CBUF.DE).
+3. Controllare che il percorso PP in `config.yaml` esista e che i BTP vengano letti.
+
+## Valori attesi (calcolati l'11/12/2026, per controllo)
+Storico completo, settimanali: ACWI SRI–Europe SRI 0,82; ACWI–Treasury −0,23; Euro Aggregate–Corp PAB 3-5Y 0,77;
+WHCS (CBUF.DE)–ACWI 0,59; C3M–XEON 0,46. Finestra dal 26/04/2024: WHCS–ACWI 0,37; Euro Aggregate–Commodity −0,23.
+
+## Idee aperte
+- Correlazione mobile di ACWI con Euro Aggregate come indicatore di regime (azioni e obbligazioni insieme).
+- Pesi del portafoglio letti direttamente dal file di Portfolio Performance invece che da config.yaml.
+- Valutazione ESG per i titoli singoli e per i candidati nella scheda «Valuta un titolo» (ora solo per le posizioni).
