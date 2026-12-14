@@ -173,7 +173,7 @@ def test_monetary_cap_stops_cash_hoarding(U):
 def test_ai_bubble_scenario_is_not_rosier_than_the_simple_stress():
     mkt, nq = O.SCENARIOS["Bolla AI che scoppia"][1]["mkt"], O.SCENARIOS["Bolla AI che scoppia"][1]["nq"]
     assert mkt <= 0.5 * nq                       # il mercato scende almeno la metà del Nasdaq (beta storico ~0,65)
-    assert O.SCENARIOS["Bolla AI che scoppia"][1]["rates"] <= 0.01   # niente rifugio garantito nei titoli di Stato
+    assert 0 <= O.SCENARIOS["Bolla AI che scoppia"][1]["rates"] <= 0.05   # rifugio parziale nei titoli di Stato, non illimitato
 
 
 def _sf(U, w, P):
@@ -285,3 +285,21 @@ def test_commodity_etc_is_not_neutral_esg():
     pp = SimpleNamespace(securities=pd.DataFrame({"name": ["INVESCO BLOOMBERG COMMODITY", "INVESCO PHYSICAL GOLD ETC"]}, index=["c", "g"]),
                          taxonomies={"Sustainability": {"c": [(("ETC",), 1.0)], "g": [(("ETC",), 1.0)]}})
     assert O._esg(pp, "c") == O.ESG_UNK and O._esg(pp, "g") == O.ESG_NEUTRAL
+
+
+def test_bond_funds_have_no_nasdaq_beta_in_scenarios(U):
+    B = O.factor_betas(U, PROXIES)
+    bonds = U.meta.index[U.meta["obbligazioni"] >= 0.9]
+    assert len(bonds) and (B.loc[bonds, "nq"].abs() < 1e-12).all()
+
+
+def test_usd_factor_is_optional_and_used_when_present(U):
+    import copy
+    import numpy as np
+    assert "usd" not in O.factor_betas(U, PROXIES).columns
+    U2 = copy.copy(U)
+    U2.fx = pd.Series(np.random.default_rng(1).normal(0, 0.01, len(U.ret)), index=U.ret.index)
+    B = O.factor_betas(U2, PROXIES)
+    assert "usd" in B.columns
+    S, p = O.scenario_matrix(U2, O.Params(proxies=PROXIES))
+    assert S.shape == (len(O.SCENARIOS), len(U.meta))

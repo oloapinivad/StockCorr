@@ -38,6 +38,7 @@ class Universe:
     filled: list[str] = field(default_factory=list)   # titoli con storia breve (rendimenti completati)
     nq_name: str | None = None
     mkt_name: str | None = None
+    fx: pd.Series | None = None   # rendimento settimanale del dollaro in euro (EUR/USD invertito); None se non disponibile
 
     @property
     def w0(self) -> pd.Series:
@@ -129,6 +130,18 @@ def _psd(c: np.ndarray, floor: float = 1e-10) -> np.ndarray:
     return (v * np.clip(w, floor, None)) @ v.T
 
 
+def _usd_returns(idx: pd.DatetimeIndex) -> pd.Series | None:
+    """Rendimento settimanale del dollaro misurato in euro (+ = dollaro più forte). Da Yahoo (EURUSD=X, in cache); None se non disponibile."""
+    try:
+        from .prices import yahoo_prices
+        fx = yahoo_prices("EURUSD=X")
+        r = -S.weekly_returns(fx)                      # EUR/USD sale = dollaro più debole
+        r = r.reindex(idx)
+        return r if r.notna().mean() >= 0.9 else None
+    except Exception:
+        return None
+
+
 def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, external=()) -> Universe:
     """Titoli in portafoglio (esclusi il fondo pensione) + liquidità + candidati: ETF/fondi con prezzi aggiornati e almeno un anno di storia."""
     ts = total_series(pp)
@@ -198,7 +211,8 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
             return pd.Series(0.0, index=R.columns)
         return pd.Series({c: float(np.cov(R[c], R[k])[0, 1] / np.var(R[k], ddof=1)) if R[c].std() > 0 else 0.0 for c in R.columns})
     meta = meta.loc[R.columns]
-    return Universe(meta, R, cov, corr, betas(nq), betas(mk), filled, meta.loc[nq, "name"] if nq else None, meta.loc[mk, "name"] if mk else None)
+    return Universe(meta, R, cov, corr, betas(nq), betas(mk), filled, meta.loc[nq, "name"] if nq else None, meta.loc[mk, "name"] if mk else None,
+                    _usd_returns(R.index))
 
 
 # ---------------------------------------------------------------- metriche
@@ -452,20 +466,21 @@ def optimize(U: Universe, P: Params) -> Result:
 # L'oro è salito molto negli ultimi anni: gli shock sono prudenti (mai un rifugio garantito; in crescita robusta scende), perché nel campione
 # storico l'oro si è mosso con le azioni (beta > 0), non contro. `scenario_coherence` confronta gli shock con la storia.
 # Fattori: mkt = azioni mondiali SRI, nq = Nasdaq-100 (onda AI), rates = governativi euro 3-5 anni (+ = tassi in calo),
-# gold = oro, comm = materie prime.
+# gold = oro, comm = materie prime, usd = dollaro contro euro (in crisi di solito si rafforza: aiuta i titoli in dollari per chi investe in euro).
 FACTORS = ("mkt", "nq", "rates", "gold", "comm")
+USD = "usd"                  # dollaro in euro (+ = dollaro più forte): fattore facoltativo, usato se il cambio è disponibile
 PROXY_MATCH = {"mkt": ("acwi", "social"), "nq": ("nasdaq",), "rates": ("govt bond 3-5",), "gold": ("gold",), "comm": ("commodity",)}
 SCENARIOS = {
-    "Bolla AI che scoppia": ("Nasdaq-100 −30% e azioni mondiali −20% (il beta storico dell'ACWI sul Nasdaq è ~0,65), senza rifugio nei titoli di Stato.",
-                             dict(mkt=-0.20, nq=-0.30, rates=0.0, gold=0.0, comm=-0.05)),
+    "Bolla AI che scoppia": ("Nasdaq-100 −30% e azioni mondiali −20% (il beta storico dell'ACWI sul Nasdaq è ~0,65), con parziale rifugio nei titoli di Stato (tassi giù) e dollaro più forte.",
+                             dict(mkt=-0.20, nq=-0.30, rates=0.04, gold=0.0, comm=-0.05, usd=0.05)),
     "Recessione": ("Azioni giù, tassi in calo (BCE taglia), oro in lieve rialzo, materie prime giù.",
-                   dict(mkt=-0.25, nq=-0.30, rates=0.05, gold=0.03, comm=-0.15)),
+                   dict(mkt=-0.25, nq=-0.30, rates=0.05, gold=0.03, comm=-0.15, usd=0.04)),
     "Stagflazione e tassi su": ("Inflazione alta, tassi in rialzo: azioni e obbligazioni scendono insieme, materie prime su.",
-                                dict(mkt=-0.15, nq=-0.20, rates=-0.08, gold=0.0, comm=0.15)),
+                                dict(mkt=-0.15, nq=-0.20, rates=-0.08, gold=0.0, comm=0.15, usd=0.03)),
     "Disinflazione, tassi giù": ("Inflazione cala, tassi giù: bene obbligazioni e azioni, male materie prime.",
-                                 dict(mkt=0.08, nq=0.10, rates=0.06, gold=0.02, comm=-0.08)),
+                                 dict(mkt=0.08, nq=0.10, rates=0.06, gold=0.02, comm=-0.08, usd=-0.03)),
     "Crescita robusta": ("Economia forte, azioni su, obbligazioni stabili.",
-                         dict(mkt=0.15, nq=0.20, rates=-0.01, gold=-0.05, comm=0.05)),
+                         dict(mkt=0.15, nq=0.20, rates=-0.01, gold=-0.05, comm=0.05, usd=-0.02)),
 }
 
 
@@ -476,20 +491,46 @@ def find_proxies(U: Universe) -> dict[str, str | None]:
     return out
 
 
+def _factor_frame(U: Universe, px: dict[str, str | None]) -> pd.DataFrame:
+    """Rendimenti settimanali dei fattori (nq = eccesso sul mercato; usd se disponibile)."""
+    R = U.ret
+    F = pd.DataFrame({"mkt": R[px["mkt"]], "nq": R[px["nq"]] - R[px["mkt"]], "rates": R[px["rates"]], "gold": R[px["gold"]],
+                      "comm": R[px["comm"]]})
+    if U.fx is not None:
+        F[USD] = U.fx.reindex(R.index).fillna(0.0)
+    return F
+
+
+def _shock_vec(sh: dict, cols) -> np.ndarray:
+    return np.array([sh["nq"] - sh["mkt"] if c == "nq" else sh.get(c, 0.0) for c in cols])
+
+
 def factor_betas(U: Universe, proxies: dict[str, str | None] | None = None) -> pd.DataFrame | None:
     """Beta di ogni posizione verso i fattori (regressione multipla sui rendimenti settimanali, con una lieve penalità ridge).
-    Il fattore `nq` è l'eccesso del Nasdaq-100 sul mercato, così non è collineare con `mkt`. None se manca un proxy."""
+    Il fattore `nq` è l'eccesso del Nasdaq-100 sul mercato, così non è collineare con `mkt`. None se manca un proxy.
+    I fondi obbligazionari non hanno un'esposizione diretta al Nasdaq: per loro la regressione esclude `nq` (il beta storico verso l'eccesso
+    del Nasdaq sarebbe solo un riflesso del regime dei tassi)."""
     px = proxies or find_proxies(U)
     if any(px.get(f) is None for f in FACTORS):
         return None
     R = U.ret
-    F = pd.DataFrame({"mkt": R[px["mkt"]], "nq": R[px["nq"]] - R[px["mkt"]], "rates": R[px["rates"]], "gold": R[px["gold"]],
-                      "comm": R[px["comm"]]})
+    F = _factor_frame(U, px)
+    cols = list(F.columns)
     X = F.to_numpy() - F.to_numpy().mean(axis=0)
     Y = R.to_numpy() - R.to_numpy().mean(axis=0)
-    lam = 1e-3 * np.trace(X.T @ X) / X.shape[1]
-    B = np.linalg.solve(X.T @ X + lam * np.eye(X.shape[1]), X.T @ Y).T       # (posizioni × fattori)
-    return pd.DataFrame(B, index=R.columns, columns=FACTORS)
+
+    def solve(Xs, Ys):
+        lam = 1e-3 * np.trace(Xs.T @ Xs) / Xs.shape[1]
+        return np.linalg.solve(Xs.T @ Xs + lam * np.eye(Xs.shape[1]), Xs.T @ Ys).T
+
+    B = solve(X, Y)                                              # (posizioni × fattori)
+    bond = (U.meta["obbligazioni"].reindex(R.columns).fillna(0.0) >= 0.9).to_numpy()
+    if bond.any() and "nq" in cols:
+        keep = [i for i, c in enumerate(cols) if c != "nq"]
+        Bb = solve(X[:, keep], Y[:, bond])
+        B[np.ix_(np.where(bond)[0], keep)] = Bb
+        B[np.where(bond)[0], cols.index("nq")] = 0.0
+    return pd.DataFrame(B, index=R.columns, columns=cols)
 
 
 def scenario_impacts(U: Universe, weights: dict[str, pd.Series], proxies: dict[str, str | None] | None = None) -> pd.DataFrame | None:
@@ -499,9 +540,7 @@ def scenario_impacts(U: Universe, weights: dict[str, pd.Series], proxies: dict[s
         return None
     rows = {}
     for name, (_, shock) in SCENARIOS.items():
-        s = dict(shock)
-        sv = np.array([s["mkt"], s["nq"] - s["mkt"], s["rates"], s["gold"], s["comm"]])      # nq come eccesso sul mercato
-        pos = B.to_numpy() @ sv
+        pos = B.to_numpy() @ _shock_vec(shock, B.columns)
         rows[name] = {lab: float((w.reindex(B.index).fillna(0.0).to_numpy() * pos).sum()) for lab, w in weights.items()}
     return pd.DataFrame(rows).T
 
@@ -515,8 +554,7 @@ def scenario_matrix(U: Universe, P: Params):
     B = factor_betas(U, P.proxies)
     if B is None:
         return None, None
-    S = np.array([B.to_numpy() @ np.array([sh["mkt"], sh["nq"] - sh["mkt"], sh["rates"], sh["gold"], sh["comm"]])
-                  for _, sh in SCENARIOS.values()])
+    S = np.array([B.to_numpy() @ _shock_vec(sh, B.columns) for _, sh in SCENARIOS.values()])
     probs = P.scen_probs or DEFAULT_PROBS
     p = np.array([max(float(probs.get(n, 0.0)), 0.0) for n in SCENARIOS])
     p = p / p.sum() if p.sum() > 0 else np.full(len(p), 1 / len(p))
@@ -546,8 +584,12 @@ def scenario_coherence(U: Universe, proxies: dict[str, str | None] | None = None
         return None
     R = U.ret
     F = pd.DataFrame({f: R[px[f]] for f in FACTORS})
+    facs = ["nq", "rates", "gold", "comm"]
+    if U.fx is not None:
+        F[USD] = U.fx.reindex(R.index).fillna(0.0)
+        facs.append(USD)
     rows = []
-    for f in ("nq", "rates", "gold", "comm"):
+    for f in facs:
         b = float(np.cov(F[f], F["mkt"])[0, 1] / F["mkt"].var())
         sig = float((F[f] - b * F["mkt"]).std() * np.sqrt(COHERENCE_WEEKS))
         for n, (_, sh) in SCENARIOS.items():

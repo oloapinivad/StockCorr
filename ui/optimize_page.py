@@ -320,7 +320,7 @@ def render(cfg) -> None:
             coh = O.scenario_coherence(U)
             if coh is not None:
                 with st.expander("Gli shock sono coerenti con la storia?"):
-                    lab_ = {"nq": "Nasdaq-100", "rates": "Governativi euro 3-5a", "gold": "Oro", "comm": "Materie prime"}
+                    lab_ = {"nq": "Nasdaq-100", "rates": "Governativi euro 3-5a", "gold": "Oro", "comm": "Materie prime", "usd": "Dollaro (in euro)"}
                     C.simple_table(["Scenario", "Riferimento", "Ipotesi", "Atteso dal mercato", "Giudizio"],
                                    [[r.scenario, lab_[r.fattore], pct(r.ipotesi, 0, True), pct(r.atteso, 1, True),
                                      "oltre la storia recente" if r.oltre else "in linea"] for r in coh.itertuples()])
@@ -329,7 +329,9 @@ def render(cfg) -> None:
                                "Per l'oro, nel campione ha seguito le azioni (beta positivo): l'idea di rifugio non è dimostrata, per questo gli shock sono prudenti.")
             with st.expander("Ipotesi degli shock (rendimento di ciascun riferimento)"):
                 lab = {"mkt": "Azioni mondiali", "nq": "Nasdaq-100", "rates": "Governativi euro 3-5a", "gold": "Oro", "comm": "Materie prime"}
+                if U.fx is not None:
+                    lab["usd"] = "Dollaro (in euro)"
                 C.simple_table(["Scenario"] + list(lab.values()),
-                               [[n] + [pct(O.SCENARIOS[n][1][f], 0, True) for f in lab] for n in O.SCENARIOS])
+                               [[n] + [pct(O.SCENARIOS[n][1].get(f, 0.0), 0, True) for f in lab] for n in O.SCENARIOS])
                 st.caption("Ipotesi illustrative modificabili in `corrtool/optimize.py` (SCENARIOS). L'effetto su ogni posizione è lineare: "
-                           "beta stimato su tre anni verso questi cinque fattori. È un ordine di grandezza, non una previsione.")
+                           "beta stimato su tre anni verso questi fattori (per i fondi obbligazionari senza il Nasdaq-100). È un ordine di grandezza, non una previsione.")
