@@ -10,7 +10,7 @@ import yaml
 from corrtool import external as X
 from corrtool import optimize as O
 from corrtool.config import DATA, config_signature
-from corrtool.ppdata import load_pp
+from corrtool.ppdata import load_pp, total_series
 
 from . import components as C
 from . import recap_charts as RC
@@ -77,11 +77,13 @@ def _reset(m0: dict) -> None:
 
 UP, DOWN = T.LV[2][0], T.LV[-2][0]            # verde = aumenta/migliora, rosso = diminuisce/peggiora
 UP_TXT, DOWN_TXT = T.LV[2][2], T.LV[-2][2]
+NEW, NEW_TXT = "#8a5fb0", "#5b3a8a"            # viola = strumento nuovo, non ancora in portafoglio
 
 
-def _delta_colors(deltas, eps: float, good_if_up: bool = True) -> list[str]:
+def _delta_colors(deltas, eps: float, good_if_up: bool = True, new=None) -> list[str]:
     up, down = (UP, DOWN) if good_if_up else (DOWN, UP)
-    return [up if d > eps else down if d < -eps else "#a5b0f8" for d in deltas]
+    new = list(new) if new is not None else [False] * len(deltas)
+    return [NEW if (n and d > eps) else up if d > eps else down if d < -eps else "#a5b0f8" for d, n in zip(deltas, new)]
 
 
 def _pairs_table(U, w, title: str) -> None:
@@ -109,12 +111,15 @@ def _compare_chart(before: dict, after: dict) -> go.Figure:
 def _weights_chart(tr) -> go.Figure:
     t = tr[(tr["peso_oggi"] > 0.002) | (tr["peso_nuovo"] > 0.002)].sort_values("peso_nuovo")
     d = (t["peso_nuovo"] - t["peso_oggi"]) * 100
+    isnew = (t["tipo"].isin(["candidato", "esterno"])).tolist()
     fig = go.Figure()
     fig.add_trace(go.Bar(y=t["name"], x=t["peso_oggi"] * 100, name="Oggi", orientation="h", marker_color="#c7ccd6",
                          hovertemplate="%{x:.1f}%<extra>Oggi</extra>"))
-    fig.add_trace(go.Bar(y=t["name"], x=t["peso_nuovo"] * 100, name="Dopo", orientation="h", marker_color=_delta_colors(d, 0.05),
-                         text=[f"{v:+.1f} pt".replace("-", "−") if abs(v) >= 0.05 else "" for v in d], textposition="outside",
-                         textfont=dict(color=[UP_TXT if v > 0.05 else DOWN_TXT if v < -0.05 else T.MUTED for v in d], size=12),
+    fig.add_trace(go.Bar(y=t["name"], x=t["peso_nuovo"] * 100, name="Dopo", orientation="h", marker_color=_delta_colors(d, 0.05, new=isnew),
+                         text=[(f"{v:+.1f} pt".replace("-", "−") + (" · nuovo" if n else "")) if abs(v) >= 0.05 else "" for v, n in zip(d, isnew)],
+                         textposition="outside",
+                         textfont=dict(color=[NEW_TXT if (n and v > 0.05) else UP_TXT if v > 0.05 else DOWN_TXT if v < -0.05 else T.MUTED
+                                              for v, n in zip(d, isnew)], size=12),
                          hovertemplate="%{x:.1f}%<extra>Dopo</extra>", cliponaxis=False))
     fig.update_layout(barmode="group", height=max(320, 30 * len(t) + 80), margin=dict(l=10, r=50, t=40, b=10), separators=". ",
                       legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(ticksuffix="%", **RC.GRID),
@@ -265,6 +270,16 @@ def render(cfg) -> None:
               ("Scenario medio", pct(sm.loc["media", "Dopo"], 1, True), f"oggi {pct(sm.loc['media', 'Oggi'], 1, True)}",
                "Media dei cinque scenari con le probabilità scelte.")] if imp is not None else []))
         st.plotly_chart(_compare_chart(b, a), width="stretch", config={"displayModeBar": False})
+        try:
+            pens = float(total_series(load_pp(str(cfg.pp_file))).iloc[-1]["pensione"])
+        except Exception:
+            pens = 0.0
+        if pens > 0:
+            f = U.total / (U.total + pens)
+            st.caption(f"Le percentuali sono sul patrimonio considerato ({eur(U.total)}: titoli e liquidità, senza il fondo pensione). Il Recap include anche il "
+                       f"fondo pensione ({eur(pens)}), quindi lì le stesse posizioni pesano meno: azioni {m0['azioni'] * f:.0%}, obbligazioni {m0['obbligazioni'] * f:.0%}, "
+                       f"liquidità e monetario {m0['monetario'] * f:.0%}, materie prime e oro {m0['altro'] * f:.0%}, fondo pensione {pens / (U.total + pens):.0%}. "
+                       "La classificazione è la stessa (tassonomia «Kind» di Portfolio Performance, con la parte azionaria dei fondi misti).")
         if a["vol"] > b["vol"] + 0.002 and (a["azioni"] - b["azioni"]) > 0.01:
             C.insight(f"Con più azioni la volatilità sale da {pct(b['vol'])} a {pct(a['vol'])}: è il prezzo del profilo scelto.")
         if a["esg_unk"] > b["esg_unk"] + 0.005:
@@ -285,9 +300,10 @@ def render(cfg) -> None:
                 verb = "Vendi" if r.var_euro < 0 else "Compra"
                 if r.Index == O.CASH_KEY:
                     verb = "Libera" if r.var_euro < 0 else "Accantona"
-                col = UP_TXT if r.var_euro > 0 else DOWN_TXT
+                is_new = r.tipo in ("candidato", "esterno") and r.var_euro > 0
+                col = NEW_TXT if is_new else UP_TXT if r.var_euro > 0 else DOWN_TXT
                 sign = "+" if r.var_euro > 0 else "−"
-                rows.append([(f"{verb} · {what}" + (" (nuovo)" if r.tipo == "candidato" else ""), col), (f"{sign}{eur(abs(r.var_euro))}", col),
+                rows.append([(f"{verb} · {what}" + (" · NUOVO" if is_new else ""), col), (f"{sign}{eur(abs(r.var_euro))}", col),
                              (f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), col), ESG_LAB.get(r.esg, r.esg)])
             C.simple_table(["Operazione", "Importo", "Peso", "ESG"], rows)
             st.caption(f"Rotazione totale: {(R.w - U.w0).abs().sum() / 2:.1%} del patrimonio spostato, ≈ {eur((R.w - U.w0).abs().sum() / 2 * U.total)}.".replace(".", ",", 1))
@@ -301,7 +317,7 @@ def render(cfg) -> None:
                        + (" Restano: " + "; ".join(f"{r.a} / {r.b} ({r.corr:.2f})" for r in d1.itertuples()) if len(d1) else ""))
         st.caption("Ogni operazione e ogni posizione detenuta ha un minimo di 2 000 €: sotto, l'operazione non si fa e la posizione si chiude "
                    "(oppure resta com'è). La liquidità non ha minimo.")
-        st.caption("Barre «Dopo»: verde = il peso aumenta, rosso = diminuisce, azzurro = invariato; a destra la variazione in punti percentuali.")
+        st.caption("Barre «Dopo»: verde = il peso aumenta, viola = nuovo acquisto (strumento non ancora in portafoglio), rosso = diminuisce, azzurro = invariato; a destra la variazione in punti percentuali.")
         st.plotly_chart(_weights_chart(tr), width="stretch", config={"displayModeBar": False})
 
     with C.box():
