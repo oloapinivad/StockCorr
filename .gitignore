@@ -24,3 +24,4 @@ dist/
 !tests/**/*.csv
 interventi.yaml
 demo/
+categorie.yaml

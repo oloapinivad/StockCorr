@@ -52,10 +52,22 @@ header[data-testid="stHeader"] {{background: {CANVAS}; border-bottom: 1px solid 
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {{border-radius: 14px;}}
 div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1px solid {BORDER} !important;
     border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04);}}
-[class*="st-key-boxa_"] {{background: #e7e9ee !important; border: 1px solid #d5d9e0 !important; border-left: 5px solid #8a93a3 !important; border-radius: 14px;}}
-[class*="st-key-boxb_"] {{background: #dadde4 !important; border: 1px solid #c9ced8 !important; border-left: 5px solid #5f6b7e !important; border-radius: 14px;}}
+[class*="st-key-boxa_"] {{background: linear-gradient(180deg, #eef0ff 0%, #e6e9fb 100%) !important; border: 1px solid #d3d8f6 !important;
+    border-left: 5px solid #5b6ef5 !important; border-radius: 14px; box-shadow: 0 1px 3px rgba(91,110,245,.10);}}
+[class*="st-key-boxb_"] {{background: linear-gradient(180deg, #ecf7f4 0%, #e1f1ed 100%) !important; border: 1px solid #c8e4dd !important;
+    border-left: 5px solid #4f9d99 !important; border-radius: 14px; box-shadow: 0 1px 3px rgba(79,157,153,.10);}}
 [data-testid="stExpander"] {{background: {CARD}; border: 1px solid {BORDER}; border-radius: 12px;}}
 [data-testid="stDataFrame"] {{border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden;}}
+
+/* cronologia: ogni titolo è una «chip» con la x per toglierlo */
+[class*="st-key-hist_chip_"] {{background: #fff; border: 1px solid #d3d8f6; border-radius: 999px; padding: 0 2px 0 4px; align-items: center;
+    flex-wrap: nowrap !important; flex: 0 0 auto !important; width: max-content !important; max-width: 100%;}}
+[class*="st-key-hist_chip_"] > div {{width: max-content !important; flex: 0 0 auto !important; min-width: 0;}}
+[class*="st-key-hist_chip_"] button p {{white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px;}}
+[class*="st-key-hist_chip_"] button {{border: none !important; background: transparent !important; min-height: 30px; padding: 0 8px; font-size: .85rem;}}
+[class*="st-key-hist_chip_"] button:hover {{color: {ACCENT} !important;}}
+[class*="st-key-hist_chip_"] [class*="st-key-hist_x_"] button {{color: #9aa3b5; padding: 0 6px; font-weight: 700;}}
+[class*="st-key-hist_chip_"] [class*="st-key-hist_x_"] button:hover {{color: #d14343 !important;}}
 
 /* intestazione */
 .app-head {{display: flex; align-items: center; gap: 12px; margin: 4px 0 14px 0;}}
@@ -63,11 +75,13 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
             display: grid; place-items: center; font-size: 16px;}}
 .app-title {{font-size: 1.35rem; font-weight: 650; letter-spacing: -.02em; color: {INK}; line-height: 1.1;}}
 .app-sub {{font-size: .82rem; color: {MUTED};}}
-.page-title {{font-size: 1.5rem; font-weight: 650; letter-spacing: -.02em; margin: 6px 0 2px 0;}}
+.page-title {{font-size: 1.6rem; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 2px 0; display: inline-block;
+              background: linear-gradient(90deg, #3f51d6 0%, #4f9d99 100%); -webkit-background-clip: text; background-clip: text;
+              -webkit-text-fill-color: transparent; color: #3f51d6;}}
 .page-sub {{font-size: .9rem; color: {MUTED}; margin-bottom: 14px; max-width: 880px;}}
 
 /* sezioni */
-.sec-t {{font-size: 1.02rem; font-weight: 650; color: {INK}; letter-spacing: -.01em;}}
+.sec-t {{font-size: 1.05rem; font-weight: 700; color: #26307a; letter-spacing: -.01em;}}
 .sec-s {{font-size: .82rem; color: {MUTED}; margin-top: 1px;}}
 
 /* KPI */
@@ -76,8 +90,8 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
 @media (max-width: 760px) {{.kpis.six {{grid-template-columns: repeat(2, minmax(0, 1fr));}}}}
 .kpi-link {{cursor: pointer; transition: border-color .15s, box-shadow .15s;}}
 .kpi-link:hover {{border-color: {ACCENT}; box-shadow: 0 2px 10px rgba(91,110,245,.18);}}
-.kpi {{background: {CARD}; border: 1px solid {BORDER}; border-radius: 14px; padding: 14px 16px;
-       box-shadow: 0 1px 2px rgba(16,24,40,.04);}}
+.kpi {{background: {CARD}; border: 1px solid {BORDER}; border-top: 3px solid #b9c2fb; border-radius: 14px; padding: 14px 16px;
+       box-shadow: 0 1px 3px rgba(16,24,40,.06);}}
 .kpi-l {{font-size: .76rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: {MUTED};}}
 .kpi-v {{font-size: 1.75rem; font-weight: 650; letter-spacing: -.02em; color: {INK}; margin-top: 4px;
          font-variant-numeric: tabular-nums;}}
@@ -96,8 +110,8 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
 .meter {{display: flex; gap: 3px; margin: 8px 0 2px 0;}}
 .meter i {{flex: 1; height: 6px; border-radius: 3px; background: #e9ebef;}}
 .sumbar {{display: flex; align-items: center; gap: 18px; flex-wrap: wrap; background: #fafbff; border: 1px solid {BORDER};
-          border-radius: 12px; padding: 12px 16px; margin: 4px 0 12px 0;}}
-.sumbar .big {{font-size: 1.15rem; font-weight: 650; padding: 5px 16px;}}
+          border-radius: 14px; padding: 16px 20px; margin: 4px 0 12px 0; box-shadow: 0 2px 8px rgba(16,24,40,.06);}}
+.sumbar .big {{font-size: 1.4rem; font-weight: 700; padding: 7px 20px; box-shadow: 0 1px 4px rgba(16,24,40,.10);}}
 .sumscale {{flex: 1; min-width: 260px;}}
 .sumscale .labs {{display: flex; justify-content: space-between; font-size: .76rem; color: {MUTED}; margin-top: 2px;}}
 .stabrow {{display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 2px 0 2px 0;}}

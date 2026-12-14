@@ -2,7 +2,8 @@
 
 Regole di ammissione (tutte obbligatorie, controllate a ogni caricamento sulla pagina justETF e su Yahoo):
 - SFDR art. 8/9 («Sostenibile» su justETF): senza, il candidato è scartato. Il criterio ESG non si allenta.
-- quotazione in EUR su Yahoo con almeno `MIN_WEEKS` settimane di storia (più severo delle 52 dei titoli in PP);
+- quotazione in EUR su Yahoo (o USD, convertita in EUR con EURUSD=X) con almeno `MIN_WEEKS` settimane di storia (più severo delle 52 dei titoli in PP);
+- quotazione su Borsa Italiana (ETFplus): ticker Yahoo «.MI» (disattivabile in Interventi);
 - niente leva, inversi, ETN; niente azioni singole.
 Gli ISIN/ticker sotto sono stati verificati il 14/12/2026 (justETF + Yahoo). Altri si aggiungono in `candidati.yaml`
 (stessa struttura: isin, ticker, name, klass, tema), nella cartella dei dati; il codice li ricontrolla comunque.
@@ -16,7 +17,7 @@ import yaml
 
 from . import etfinfo
 from .config import DATA
-from .prices import yahoo_prices
+from .prices import to_eur, yahoo_prices
 
 MIN_WEEKS = 104
 SMALL_FUND_MLN = 50.0          # sotto questa soglia: avviso (rischio di chiusura, spread larghi)
@@ -53,16 +54,19 @@ def definitions(path=FILE) -> list[dict]:
     return list(out.values())
 
 
-def load(defs: list[dict] | None = None, fetch: bool = True, weeks: int = MIN_WEEKS) -> tuple[list[Ext], list[str]]:
+def load(defs: list[dict] | None = None, fetch: bool = True, weeks: int = MIN_WEEKS, etfplus: bool = True) -> tuple[list[Ext], list[str]]:
     """(candidati ammessi, motivi degli scarti). Con fetch=False usa solo le cache."""
     ok, why = [], []
     for d in defs if defs is not None else definitions():
+        if etfplus and not str(d["ticker"]).upper().endswith(".MI"):
+            why.append(f"{d['name']}: non quotato su Borsa Italiana (ETFplus): ticker {d['ticker']}, serve un ticker «.MI» (aggiungilo in candidati.yaml)")
+            continue
         info = etfinfo.get(d["isin"], fetch=fetch)
         if info.get("sfdr") is not True:
             why.append(f"{d['name']}: non risulta SFDR art. 8/9 su justETF")
             continue
         try:
-            px = yahoo_prices(d["ticker"])
+            px = to_eur(yahoo_prices(d["ticker"]), d.get("currency", "EUR"))   # quotazioni in USD: convertite in EUR con EURUSD
         except Exception as e:
             why.append(f"{d['name']}: prezzi non disponibili ({e})")
             continue

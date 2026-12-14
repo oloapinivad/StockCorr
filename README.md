@@ -34,7 +34,7 @@ Installazione manuale: `python -m venv .venv`, attivalo, `pip install -r require
 1. Vedrai un **portafoglio di esempio** (avviso a sinistra). Vai in **Il mio portafoglio** e scegli la fonte: il tuo file di
    **Portfolio Performance** (lo legge soltanto, non lo modifica mai) oppure l'inserimento manuale (nome, ISIN, peso in %, classe).
    Per l'inserimento manuale il pulsante **Trova i ticker dagli ISIN** cerca la quotazione su Yahoo Finance; controllala, poi **Salva**.
-2. **Valuta un titolo**: incolla un ISIN (o un ticker Yahoo, anche più di uno separati da virgola).
+2. **Cerca un titolo**: in alto «Trova candidati per categoria» (2-3 ETF per categoria, solo Borsa Italiana ETFplus, SFDR art. 8/9, patrimonio sopra soglia); sotto, incolla un ISIN (o un ticker Yahoo, anche più di uno separati da virgola) per il giudizio. Se un candidato promette, «In Interventi» lo manda al riequilibrio.
 3. **Recap**: com'è fatto il portafoglio e come è cambiato; in fondo sovrapposizioni, contributo al rischio, ESG e matrice delle correlazioni.
 4. **Interventi**: spunti per riequilibrarlo (vedi sotto).
 
@@ -46,10 +46,10 @@ Le immagini usano un **portafoglio dimostrativo inventato** (sette ETF ESG/SRI, 
 Per riprodurle: `python tools/make_demo.py` crea la cartella `demo/` (serve internet per i prezzi), poi
 `STOCKCORR_HOME=demo streamlit run app.py`; `python tools/make_screenshots.py` rigenera le immagini in `docs/img/`.
 
-### Valuta un titolo
+### Cerca un titolo
 Il giudizio su cinque livelli, i sei verdetti, la verifica su più periodi e i numeri chiave.
 
-![Valuta un titolo: giudizio, verdetti e numeri chiave](docs/img/valuta-giudizio.png)
+![Cerca un titolo: giudizio, verdetti e numeri chiave](docs/img/valuta-giudizio.png)
 
 ### Recap
 Valore, versato e rendimento nel tempo del portafoglio reale (da Portfolio Performance).

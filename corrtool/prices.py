@@ -42,6 +42,21 @@ def yahoo_prices(ticker: str, max_age_hours: float = 20, refresh: bool = False) 
     return s
 
 
+def to_eur(s: pd.Series, currency: str | None) -> pd.Series:
+    """Serie di prezzi in EUR. EUR (o valuta ignota) resta com'è; USD si converte con EURUSD=X di Yahoo (dollari per euro),
+    usando l'ultimo cambio noto nei giorni senza quotazione. Altre valute: ValueError (non supportate)."""
+    cur = (currency or "EUR").upper()
+    if cur == "EUR":
+        return s
+    if cur != "USD":
+        raise ValueError(f"Valuta {cur} non supportata: servono quotazioni in EUR o USD")
+    fx = yahoo_prices("EURUSD=X")
+    rate = fx.reindex(fx.index.union(s.index)).ffill().bfill().reindex(s.index)
+    out = s / rate
+    out.name = s.name
+    return out
+
+
 def yahoo_info(ticker: str) -> dict:
     """Nome, valuta e borsa del ticker (dalla metadata di Yahoo)."""
     import yfinance as yf

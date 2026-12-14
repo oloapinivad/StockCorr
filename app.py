@@ -18,14 +18,14 @@ from corrtool.config import (config_signature, is_example, load_config, portfoli
                              save_portfolio, validate_portfolio, PORTFOLIO_PATH)
 from corrtool import external as X
 from corrtool.evaluate import CASH_KEY, PORT_KEY, evaluate, load_portfolio, load_reference_prices
-from corrtool.prices import yahoo_info, yahoo_prices
+from corrtool.prices import to_eur, yahoo_info, yahoo_prices
 from corrtool.quickview import quick_view, summarize
 from corrtool.redundancy import suggest
 from corrtool.resolve import is_isin, pick_best, resolve
 from ui import charts
 from ui import components as C
 from ui import theme as T
-from ui import optimize_page, recap_page
+from ui import optimize_page, recap_page, search_page
 
 st.set_page_config(page_title="StockCorr", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 T.inject()
@@ -482,7 +482,8 @@ def candidate_box(rep, isin: str | None) -> None:
         klass = c1.selectbox("Classe", ["azioni", "obbligazioni", "altro"], key=f"ck_{rep.ticker}")
         tema = c2.text_input("Tema (facoltativo)", key=f"ct_{rep.ticker}", placeholder="es. Salute, Bassa volatilità")
         if c3.button("Aggiungi ai candidati", key=f"ca_{rep.ticker}", type="primary"):
-            d = {"isin": isin.upper(), "ticker": rep.ticker, "name": rep.name or rep.ticker, "klass": klass, "tema": tema.strip()}
+            d = {"isin": isin.upper(), "ticker": rep.ticker, "name": rep.name or rep.ticker, "klass": klass, "tema": tema.strip(),
+                 "currency": (yahoo_info(rep.ticker).get("currency") or "EUR")}
             with st.spinner("Controllo SFDR su justETF e storia dei prezzi..."):
                 ok, why = X.load([d])
             if ok:
@@ -494,21 +495,31 @@ def candidate_box(rep, isin: str | None) -> None:
 
 def page_evaluate():
     refs, labels, port, holdings, warns = base_data(st.session_state.refresh)
-    C.page_title("Valuta un titolo",
-                 "Inserisci un ISIN: ti diciamo se ha senso aggiungerlo al tuo portafoglio, e perché. Prima il giudizio, "
-                 "poi i dettagli.")
+    C.page_title("Cerca un titolo",
+                 "Trova candidati per categoria, oppure inserisci un ISIN: ti diciamo se ha senso aggiungerlo al tuo portafoglio, "
+                 "e perché. Prima il giudizio, poi i dettagli.")
+    search_page.finder_box([p.isin for p in load_config().portfolio if p.isin])
     with C.box():
         hist = history.load()
         if hist:
-            labels_h = {f"{d.get('name') or d['ticker']} · {d['ticker']}": d["query"] for d in hist}
+            def _open(q):
+                st.session_state.q_raw = q
 
-            def _pick():
-                sel = st.session_state.get("hist_pick")
-                if sel in labels_h:
-                    st.session_state.q_raw = labels_h[sel]
-                st.session_state.hist_pick = None   # la scelta non resta evidenziata: si può rifare
+            def _del(t):
+                history.remove(t)
 
-            st.pills("Ultimi titoli valutati (clic per rivalutare)", list(labels_h), key="hist_pick", on_change=_pick)
+            def _clear():
+                history.clear()
+
+            c_t, c_x = st.columns([6, 1.3], vertical_alignment="center")
+            c_t.markdown("<div class='kpi-l'>Ultimi titoli valutati</div>", unsafe_allow_html=True)
+            c_x.button("Svuota tutto", key="hist_clear", on_click=_clear, type="tertiary")
+            with st.container(horizontal=True, gap="xsmall", key="hist_row"):
+                for i, d in enumerate(hist):
+                    with st.container(horizontal=True, gap=None, key=f"hist_chip_{i}"):
+                        st.button(f"{d.get('name') or d['ticker']} · {d['ticker']}", key=f"hist_o_{i}", on_click=_open, args=(d["query"],),
+                                  help="Rivaluta questo titolo")
+                        st.button("✕", key=f"hist_x_{i}", on_click=_del, args=(d["ticker"],), help="Togli dalla cronologia")
         q_raw = st.text_input("ISIN o ticker Yahoo (più titoli separati da virgola)", placeholder="IE00BJ5JNZ06, C3M.PA",
                               key="q_raw")
         queries = [q.strip() for q in q_raw.split(",") if q.strip()]
@@ -550,7 +561,11 @@ def page_evaluate():
             except Exception as e:
                 st.error(f"{q} ({chosen}): {e}")
                 continue
-            if info.get("currency") and info["currency"] != "EUR":
+            if info.get("currency") == "USD":
+                s = to_eur(s, "USD")
+                st.info(f"{chosen} è quotato in USD: i prezzi sono convertiti in EUR con il cambio EURUSD di Yahoo, quindi i rendimenti includono "
+                        "il rischio di cambio (come per chi lo compra in euro).")
+            elif info.get("currency") and info["currency"] != "EUR":
                 st.warning(f"{chosen} è quotato in {info['currency']}: i rendimenti includono il cambio e non sono "
                            "confrontabili con i riferimenti in euro. Meglio una quotazione in EUR.")
             reports.append(evaluate(q, chosen, cfg, refs, labels, port, s, info.get("name")))
@@ -564,7 +579,12 @@ def page_evaluate():
 
     Js = {rep.ticker: summary_block(rep, refs, port, holdings, False, isins.get(rep.ticker)) for rep in reports}
     for rep in reports:
-        candidate_box(rep, isins.get(rep.ticker))
+        isin_r = isins.get(rep.ticker)
+        if isin_r or len(reports) == 1:
+            if len(reports) > 1:
+                st.markdown(f"**{rep.name}**")
+            fund_card(rep.name, isin_r, rep.ticker)
+        candidate_box(rep, isin_r)
     names = ["Grafici", "Correlazioni", "Beta e rischio", "Profilo ESG"] + (["Confronto"] if len(reports) > 1 else []) + ["Matrice"]
     tabs = dict(zip(names, st.tabs(names)))
     with tabs["Grafici"]:
@@ -589,7 +609,7 @@ def page_evaluate():
                 typed = st.text_input(f"ISIN di {rep.name} (per TER, composizione e profilo ESG)", key=f"isin_{rep.ticker}",
                                       placeholder="es. IE00BJ5JNZ06")
                 isin = typed.strip().upper() if is_isin(typed.strip()) else None
-            esg_panel(rep.name, isin, rep.ticker)
+            esg_panel(rep.name, isin, rep.ticker, with_card=False)
     if "Confronto" in tabs:
         with tabs["Confronto"]:
             tab_compare(reports)
@@ -643,6 +663,58 @@ def isin_for_ticker(ticker: str) -> str | None:
     return next((i for i, t in cfg.known_isins.items() if t == ticker), None)
 
 
+def fund_card(name: str, isin: str | None, ticker: str | None, refresh: bool = False, boxed: bool = True) -> None:
+    """Scheda del titolo: patrimonio o capitalizzazione, TER, lancio, volumi e composizione (prime partecipazioni, paesi, settori)."""
+    import contextlib
+    with (C.box() if boxed else contextlib.nullcontext()):
+        if boxed:
+            C.section("Scheda del titolo: dimensioni, costi e composizione",
+                      sub="Da justETF e Yahoo Finance (patrimonio, TER, partecipazioni, paesi, settori).")
+        if not isin and boxed:
+            st.caption("Per TER e composizione serve l'ISIN: indicalo nella scheda «Profilo ESG».")
+        info = etfinfo.get(isin, refresh=refresh) if isin else {}
+        sz = Z.get(ticker, refresh=refresh) if ticker else {}
+        items = []
+        if sz.get("market_cap") and sz.get("type") == "EQUITY":
+            cur = sz.get("currency") or ""
+            items.append(("Capitalizzazione", f"{Z.fmt_money(sz['market_cap'])} {cur}".strip(),
+                          Z.cap_class(sz["market_cap"]) or "", "Valore di borsa dell'azienda: prezzo × azioni. Micro < 0,3 mld, "
+                          "small < 2, mid < 10, large < 200, mega oltre (miliardi)."))
+        elif info.get("patrimonio_mln"):
+            fc = Z.fund_class(info["patrimonio_mln"])
+            items.append(("Patrimonio del fondo", Z.fmt_money(info["patrimonio_mln"] * 1e6) + " €",
+                          f"fondo {fc[0]}" if fc else "", fc[1] if fc else "Patrimonio gestito dal fondo."))
+        if info.get("ter") is not None:
+            items.append(("TER annuo", f"{info['ter']:.2f}%".replace(".", ","), "",
+                          "Costo annuo di gestione del fondo (Total Expense Ratio), già incluso nel prezzo: più è basso meglio è, a parità di indice."))
+        if info.get("srri"):
+            items.append(("Rischio (KID)", f"{info['srri']} su 7", "", "Indicatore sintetico di rischio del KID: 1 = molto basso, 7 = molto alto."))
+        if info.get("lancio"):
+            items.append(("Lanciato il", info["lancio"], "", "Data di lancio del fondo: più storia = dati più affidabili."))
+        if sz.get("avg_volume"):
+            items.append(("Volume medio", f"{sz['avg_volume']:,.0f}".replace(",", "."), "pezzi al giorno",
+                          "Quantità media scambiata ogni giorno sulla borsa di riferimento: indica quanto è facile "
+                          "comprare e vendere senza muovere il prezzo."))
+        if items:
+            C.kpis(items)
+        if info.get("top"):
+            meta = []
+            if info.get("n_titoli"):
+                meta.append(f"{info['n_titoli']} titoli" + (f", i primi 10 pesano {info['peso_top10']:.1f}%".replace(".", ",")
+                                                         if info.get("peso_top10") else ""))
+            if info.get("data"):
+                meta.append(f"composizione al {info['data']}")
+            st.markdown("<div class='kpi-s'>" + " · ".join(meta) + "</div>", unsafe_allow_html=True)
+            cols = st.columns(3)
+            for col, key, tit, color in ((cols[0], "top", "Prime 5 partecipazioni", T.ACCENT),
+                                         (cols[1], "paesi", "Paesi", "#4f9d99"), (cols[2], "settori", "Settori", "#e9a45c")):
+                col.markdown(f"<div class='sec-s' style='margin:6px 0 0'>{tit}</div>", unsafe_allow_html=True)
+                col.plotly_chart(charts.share_bars(info[key][:5 if key == 'top' else 6], color), width="stretch",
+                                 key=f"cmp_{key}_{name}_{int(boxed)}", config={"displayModeBar": False})
+        elif isin:
+            st.caption("Nessuna composizione disponibile su justETF (non è un ETF o la pagina non è raggiungibile).")
+
+
 def esg_badges(isin: str | None, name: str, refresh: bool = False, fetch: bool = True) -> str:
     """Pillole ESG: etichetta SFDR (justETF) e rating inseriti a mano in esg.yaml. Senza `fetch` legge solo la cache."""
     if not isin:
@@ -662,7 +734,7 @@ def esg_badges(isin: str | None, name: str, refresh: bool = False, fetch: bool =
     return out
 
 
-def esg_panel(name: str, isin: str | None, ticker: str | None = None):
+def esg_panel(name: str, isin: str | None, ticker: str | None = None, with_card: bool = True):
     with C.box():
         C.section("Profilo ESG, dimensioni e composizione", [], "Etichetta SFDR, dimensioni e composizione da justETF e Yahoo; rating (MSCI, Sustainalytics, Morningstar) da esg.yaml")
         if st.button("Aggiorna dati ESG", key=f"esg_ref_{name}"):
@@ -671,42 +743,8 @@ def esg_panel(name: str, isin: str | None, ticker: str | None = None):
         st.markdown(esg_badges(isin, name, refresh), unsafe_allow_html=True)
         st.caption("L'etichetta SFDR (art. 8/9) dice che il prodotto dichiara criteri ESG: non è un punteggio e non "
                    "dice quanto sia «verde». Per un giudizio vero consulta i rating qui sotto e annotali in esg.yaml.")
-        info = etfinfo.get(isin, refresh=refresh) if isin else {}
-        sz = Z.get(ticker, refresh=refresh) if ticker else {}
-        items = []
-        if sz.get("market_cap") and sz.get("type") == "EQUITY":
-            cur = sz.get("currency") or ""
-            items.append(("Capitalizzazione", f"{Z.fmt_money(sz['market_cap'])} {cur}".strip(),
-                          Z.cap_class(sz["market_cap"]) or "", "Valore di borsa dell'azienda: prezzo × azioni. Micro < 0,3 mld, "
-                          "small < 2, mid < 10, large < 200, mega oltre (miliardi)."))
-        elif info.get("patrimonio_mln"):
-            fc = Z.fund_class(info["patrimonio_mln"])
-            items.append(("Patrimonio del fondo", Z.fmt_money(info["patrimonio_mln"] * 1e6) + " €",
-                          f"fondo {fc[0]}" if fc else "", fc[1] if fc else "Patrimonio gestito dal fondo."))
-        if info.get("lancio"):
-            items.append(("Lanciato il", info["lancio"], "", "Data di lancio del fondo: più storia = dati più affidabili."))
-        if sz.get("avg_volume"):
-            items.append(("Volume medio", f"{sz['avg_volume']:,.0f}".replace(",", "."), "pezzi al giorno",
-                          "Quantità media scambiata ogni giorno sulla borsa di riferimento: indica quanto è facile "
-                          "comprare e vendere senza muovere il prezzo."))
-        if items:
-            C.kpis(items)
-        if info.get("top"):
-            meta = [f"TER {info['ter']:.2f}%".replace(".", ",")] if info.get("ter") is not None else []
-            if info.get("n_titoli"):
-                meta.append(f"{info['n_titoli']} titoli" + (f", i primi 10 pesano {info['peso_top10']:.1f}%".replace(".", ",")
-                                                         if info.get("peso_top10") else ""))
-            if info.get("data"):
-                meta.append(f"composizione al {info['data']}")
-            st.markdown("<div class='kpi-s'>" + " · ".join(meta) + "</div>", unsafe_allow_html=True)
-            cols = st.columns(3)
-            for col, key, tit, color in ((cols[0], "top", "Prime 5 partecipazioni", T.ACCENT),
-                                         (cols[1], "paesi", "Paesi", "#4f9d99"), (cols[2], "settori", "Settori", "#e9a45c")):
-                col.markdown(f"<div class='sec-s' style='margin:6px 0 0'>{tit}</div>", unsafe_allow_html=True)
-                col.plotly_chart(charts.share_bars(info[key][:5 if key == 'top' else 6], color), width="stretch",
-                                 key=f"cmp_{key}_{name}", config={"displayModeBar": False})
-        elif isin:
-            st.caption("Nessuna composizione disponibile su justETF (non è un ETF o la pagina non è raggiungibile).")
+        if with_card:
+            fund_card(name, isin, ticker, refresh, boxed=False)
         if isin:
             st.markdown(" · ".join(f"[{k}]({v})" for k, v in E.links(isin, name).items()))
 
@@ -926,7 +964,7 @@ def page_setup():
     st.radio("Da dove leggere il portafoglio", ["Portfolio Performance (pesi reali)", "Manuale (lo scrivo io)"], horizontal=True,
              index=0 if cfg.portfolio_source == "pp" else 1, key="pf_src", on_change=_set_src, disabled=not pp_ok,
              help="Con Portfolio Performance le posizioni e i pesi sono quelli reali (titoli con quote > 0, fondo pensione escluso), "
-                  "aggiornati a ogni apertura del file: Valuta un titolo, Recap e Interventi usano lo stesso portafoglio.")
+                  "aggiornati a ogni apertura del file: Cerca un titolo, Recap e Interventi usano lo stesso portafoglio.")
     if not pp_ok:
         st.caption("Per leggere il portafoglio da Portfolio Performance imposta `portfolio_performance_file` in config.yaml.")
     for w_ in cfg.portfolio_warnings:
@@ -1028,7 +1066,7 @@ def page_interventi():
 
 
 PAGES = {
-    "evaluate": st.Page(page_evaluate, title="Valuta un titolo", icon="🔎", url_path="valuta", default=True),
+    "evaluate": st.Page(page_evaluate, title="Cerca un titolo", icon="🔎", url_path="valuta", default=True),
     "recap": st.Page(page_recap, title="Recap", icon="🧭", url_path="recap"),
     "interventi": st.Page(page_interventi, title="Interventi", icon="🛠️", url_path="interventi"),
     "setup": st.Page(page_setup, title="Il mio portafoglio", icon="✏️", url_path="mio-portafoglio"),

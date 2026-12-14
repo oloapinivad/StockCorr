@@ -36,7 +36,7 @@ SHOTS = [
     ("recap-rischio.png", "/recap", "Contributo al rischio", None, [("Contributo al rischio", "Profilo ESG")]),
     ("interventi-controlli.png", "/interventi", "Che portafoglio vuoi?", None, [("1 · Che portafoglio vuoi?", "3 · Cosa cambierebbe")]),
     ("interventi-risultato.png", "/interventi", "Operazioni suggerite", None, [("3 · Cosa cambierebbe", "5 · Sovrapposizione")]),
-    ("valuta-giudizio.png", "/", "Valuta un titolo", "ISIN:IE00BJ5JNZ06", [("Ha senso nel tuo portafoglio?", "Grafici")]),
+    ("valuta-giudizio.png", "/", "Cerca un titolo", "ISIN:IE00BJ5JNZ06", [("Ha senso nel tuo portafoglio?", "Grafici")]),
 ]
 
 
@@ -87,7 +87,7 @@ async def shoot(c: Cdp, name: str, path: str, wait: str, action: str | None, sec
     await wait_ready(c, wait)
     if action and action.startswith("ISIN:"):
         isin = action[5:]
-        await c.js("""(() => { const i = document.querySelector('input[type=text]'); i.focus(); })()""")
+        await c.js("""(() => { const i = document.querySelector('input[aria-label^="ISIN o ticker"]'); i.focus(); })()""")
         await c.call("Input.insertText", text=isin)
         await c.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r")
         await c.call("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)

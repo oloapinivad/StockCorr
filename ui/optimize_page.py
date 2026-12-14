@@ -23,13 +23,13 @@ ESG_LAB = {O.ESG_OK: "ESG ok", O.ESG_NO: "non ESG", O.ESG_NEUTRAL: "neutro (BTP,
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Costruisco l'universo dei titoli...")
-def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, cand_stamp: float = 0.0) -> tuple[O.Universe, list[str]]:
-    ext, why = X.load() if use_external else ([], [])
-    return O.build_universe(load_pp(pp_file), external=ext), why
+def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, cand_stamp: float = 0.0, etfplus: bool = True) -> tuple[O.Universe, list[str]]:
+    ext, why = X.load(etfplus=etfplus) if use_external else ([], [])
+    return O.build_universe(load_pp(pp_file), external=ext, etfplus=etfplus), why
 
 
 SETTINGS = DATA / "interventi.yaml"
-_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_unk", "iv_esg_no",
+_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_unk", "iv_esg_no",
          *[f"iv_p{i}" for i in range(5)]]
 _SAVED: dict = {}
 
@@ -56,6 +56,7 @@ def _save_settings(U) -> None:
     isin = U.meta["isin"]
     cur["locked_isin"] = [isin[k] for k in st.session_state.get("iv_locked", []) if k in isin.index and isin[k]]
     cur["use_isin"] = [isin[k] for k in st.session_state.get("iv_use", []) if k in isin.index and isin[k]]
+    cur["seen_isin"] = sorted(i for k, i in isin.items() if i and not U.meta.loc[k, "held"])       # candidati già visti: quelli nuovi partono attivi
     if cur != st.session_state.get("_iv_saved"):
         try:
             SETTINGS.write_text("# Ultime scelte in «Interventi» (scritto dall'app)\n" + yaml.safe_dump(cur, allow_unicode=True, sort_keys=True), encoding="utf-8")
@@ -70,7 +71,7 @@ def _reset(m0: dict) -> None:
         st.session_state.pop(k, None)
     _SAVED.pop("locked_isin", None)
     _SAVED.pop("use_isin", None)
-    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
                             iv_mon=(0, math.ceil(m0["monetario"] * 100)),
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
@@ -78,6 +79,18 @@ def _reset(m0: dict) -> None:
 UP, DOWN = T.LV[2][0], T.LV[-2][0]            # verde = aumenta/migliora, rosso = diminuisce/peggiora
 UP_TXT, DOWN_TXT = T.LV[2][2], T.LV[-2][2]
 NEW, NEW_TXT = "#8a5fb0", "#5b3a8a"            # viola = strumento nuovo, non ancora in portafoglio
+
+
+WHY_COL = {"Doppione": ("#fde4e4", "#b42323"), "Anticorrelazione": ("#d7f0e1", "#14663a"), "Volatilità": ("#e3e7ff", "#3b4bc0"),
+           "Scenari": ("#fdf1e3", "#8f4f0a"), "Quota": ("#eceef2", "#374151"), "Costo": ("#e1f1ed", "#1f6b66"), "Nuovo": ("#efe5f7", "#5b3a8a")}
+
+
+def _why_html(items) -> str:
+    """Chip colorati «Tag · dettaglio» per le motivazioni di un'operazione."""
+    import html as _h
+    return "<div style='text-align:left'>" + "".join(f"<span style='display:inline-block;background:{WHY_COL[t][0]};color:{WHY_COL[t][1]};border-radius:999px;padding:1px 9px;margin:1px 4px 1px 0;"
+                   f"font-size:.78rem;font-weight:600'>{_h.escape(t)}</span><span style='font-size:.8rem;color:#4b5563;margin-right:8px'>{_h.escape(d)}</span>"
+                   for t, d in items) + "</div>"
 
 
 def _delta_colors(deltas, eps: float, good_if_up: bool = True, new=None) -> list[str]:
@@ -135,7 +148,7 @@ def render(cfg) -> None:
         st.info("Serve il file di Portfolio Performance: imposta `portfolio_performance_file` in config.yaml.", icon="ℹ️")
         return
     try:
-        U, ext_why = universe(str(cfg.pp_file), cfg.pp_file.stat().st_mtime, config_signature(), st.session_state.get("iv_ext", True), X.stamp())
+        U, ext_why = universe(str(cfg.pp_file), cfg.pp_file.stat().st_mtime, config_signature(), st.session_state.get("iv_ext", True), X.stamp(), st.session_state.get("iv_mi", True))
     except Exception as e:
         st.error(f"Non riesco a costruire l'universo dei titoli: {e}")
         return
@@ -176,7 +189,7 @@ def render(cfg) -> None:
             st.session_state.iv_locked = sv if sv is not None else [k for k, n in names.items() if n.upper().startswith("B.T.P.")]
         st.session_state.iv_locked = [k for k in st.session_state.iv_locked if k in names]
         locked = st.multiselect("Posizioni da non vendere", list(names), key="iv_locked", format_func=names.get,
-                                help="Restano esattamente come sono: il calcolo non le vende né le aumenta. Di default i BTP (si tengono fino alla scadenza). "
+                                help="Non si vendono né si riducono, ma il calcolo può comprarne ancora. Di default i BTP (si tengono fino alla scadenza). "
                                      "La scelta viene ricordata per le prossime volte.")
         with st.expander("Opzioni avanzate: scenari, costi, tetti, ESG, strumenti nuovi"):
             sw = st.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
@@ -201,6 +214,13 @@ def render(cfg) -> None:
                             help="Titoli senza classificazione di sostenibilità in PP (oggi: azioni singole). Spento = non aumentano.")
             esg_no = c2.toggle("Consenti titoli non ESG (art. 6, esclusioni)", key="iv_esg_no",
                                help="Spento (consigliato): nessun titolo classificato non ESG entra in portafoglio.")
+            st.toggle("Consenti di aumentare azioni singole ed ETF settoriali già in portafoglio", key="iv_grow",
+                      help="Spento (consigliato): azioni singole (es. Campari, Iren) ed ETF settoriali o tematici (utilities, energia...) possono restare o "
+                           "scendere, non salire. Il calcolo guarda solo il passato e li preferirebbe perché oggi poco correlati con il mercato, "
+                           "ma sono scommesse concentrate: per diversificare meglio usare ETF larghi (mondo, bassa volatilità).")
+            st.toggle("Solo strumenti quotati su Borsa Italiana (ETFplus)", key="iv_mi",
+                      help="I nuovi acquisti proposti devono avere un ticker «.MI» su Yahoo (Borsa Italiana). Spento: ammette anche altre borse "
+                           "(Xetra, Amsterdam, Parigi, Svizzera) e fondi comuni. Le posizioni che hai già non sono toccate da questo filtro.")
             st.toggle("Includi ETF esterni a PP (bassa volatilità, salute), verificati SFDR art. 8/9", key="iv_ext",
                       help="Elenco in corrtool/external.py più eventuale candidati.yaml. Ogni candidato è ricontrollato su justETF (SFDR) e Yahoo (EUR, "
                            "almeno due anni di storia): se non passa, è scartato.")
@@ -222,6 +242,9 @@ def render(cfg) -> None:
             dflt = [k for k in cands if U.meta.loc[k, "esg"] in (O.ESG_OK, O.ESG_NEUTRAL) and not U.meta.loc[k].get("nota")]
             if "iv_use" not in st.session_state:
                 sv = _isin_to_keys(U, _SAVED.get("use_isin"))
+                if sv is not None:        # un candidato mai visto prima (nuovo ETF, filtro cambiato) parte attivo: la lista salvata non lo esclude
+                    seen = set(_SAVED.get("seen_isin") or [])
+                    sv = sv + [k for k in dflt if k not in sv and U.meta.loc[k, "isin"] not in seen]
                 st.session_state.iv_use = sv if sv is not None else dflt
             st.session_state.iv_use = [k for k in st.session_state.iv_use if k in cands]
             use = st.multiselect("Strumenti nuovi che il calcolo può proporre (ETF già in PP ma non in portafoglio e ETF esterni, tutti ESG-compatibili)",
@@ -238,7 +261,7 @@ def render(cfg) -> None:
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
                  monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
                  scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
-                  esg_no_cap=1.0 if esg_no else 0.0, esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
+                  esg_no_cap=1.0 if esg_no else 0.0, grow_narrow=bool(st.session_state.get("iv_grow", False)), esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
     R = O.optimize(U, P)
     _save_settings(U)
 
@@ -295,6 +318,7 @@ def render(cfg) -> None:
             st.caption("Nessuna operazione: i vincoli lasciano il portafoglio com'è.")
         else:
             rows = []
+            WHY = O.explain_trades(U, R, P, cfg.redundancy_threshold)
             for r in mv.itertuples():
                 what = "Liquidità" if r.Index == O.CASH_KEY else r.name
                 verb = "Vendi" if r.var_euro < 0 else "Compra"
@@ -303,9 +327,15 @@ def render(cfg) -> None:
                 is_new = r.tipo in ("candidato", "esterno") and r.var_euro > 0
                 col = NEW_TXT if is_new else UP_TXT if r.var_euro > 0 else DOWN_TXT
                 sign = "+" if r.var_euro > 0 else "−"
-                rows.append([(f"{verb} · {what}" + (" · NUOVO" if is_new else ""), col), (f"{sign}{eur(abs(r.var_euro))}", col),
-                             (f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), col), ESG_LAB.get(r.esg, r.esg)])
-            C.simple_table(["Operazione", "Importo", "Peso", "ESG"], rows)
+                isin = U.meta["isin"].get(r.Index, "") if r.Index != O.CASH_KEY else ""
+                rows.append([(f"{verb} · {what}" + (" · NUOVO" if is_new else ""), col), (isin if isinstance(isin, str) else "", col),
+                             (f"{sign}{eur(abs(r.var_euro))}", col),
+                             (f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), col), {"html": _why_html(WHY.get(r.Index, []))},
+                             ESG_LAB.get(r.esg, r.esg)])
+            C.simple_table(["Operazione", "ISIN", "Importo", "Peso", "Perché", "ESG"], rows)
+            with st.expander("Schema delle motivazioni"):
+                st.markdown("\n".join(f"- **{k}**: {v}" for k, v in O.REASONS.items()) +
+                            "\n\nSono spiegazioni dei numeri (correlazioni, rischio, scenari, costi), non previsioni di rendimento.")
             st.caption(f"Rotazione totale: {(R.w - U.w0).abs().sum() / 2:.1%} del patrimonio spostato, ≈ {eur((R.w - U.w0).abs().sum() / 2 * U.total)}.".replace(".", ",", 1))
             sav = (b["ter"] - a["ter"]) * U.total
             st.caption(f"Costo delle operazioni stimato: {eur(tr.attrs.get('costo_operazioni', 0.0))}; costo annuo dei fondi (TER) "

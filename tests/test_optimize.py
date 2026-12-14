@@ -103,11 +103,19 @@ def test_overlap_weight_reduces_overlap(U):
     assert ov.after["overlap"] < ov.before["overlap"]
 
 
-def test_locked_positions_do_not_move(U):
+def test_locked_positions_are_never_sold(U):
     r = O.optimize(U, O.Params(turnover=0.8, locked=("GOLD", "AGG")))
     assert r.ok
     for k in ("GOLD", "AGG"):
-        assert r.w[k] == pytest.approx(U.w0[k], abs=1e-3)
+        assert r.w[k] >= U.w0[k] - 1e-3                 # «da non vendere» ≠ «da non comprare»: può solo salire
+
+
+def test_locked_position_can_be_bought():
+    U = make_universe()
+    i = list(U.meta.index).index("AGG")
+    bounds = O._system(U, O.Params(locked=("AGG",), max_weight=0.9))[4]
+    lo, hi = bounds[i]
+    assert lo == pytest.approx(U.w0["AGG"]) and hi > lo          # il minimo è il peso attuale, il massimo no
 
 
 def test_infeasible_explains_which_constraint_blocks(U):
@@ -303,3 +311,36 @@ def test_usd_factor_is_optional_and_used_when_present(U):
     assert "usd" in B.columns
     S, p = O.scenario_matrix(U2, O.Params(proxies=PROXIES))
     assert S.shape == (len(O.SCENARIOS), len(U.meta))
+
+
+def test_explain_trades_gives_reasons_for_every_trade(U):
+    P = O.Params(turnover=0.6)
+    R = O.optimize(U, P)
+    why = O.explain_trades(U, R, P)
+    moved = [k for k in R.trades.index if abs(R.w[k] - U.w0[k]) >= 1e-6]
+    assert moved and all(1 <= len(why[k]) <= 3 for k in moved)
+    assert all(tag in O.REASONS for k in moved for tag, _ in why[k])
+
+
+def test_explain_flags_duplicate_on_sale(U):
+    import pandas as pd
+    P = O.Params(turnover=0.6)
+    R = O.optimize(U, P)
+    a, b = [k for k in U.meta.index if k != O.CASH_KEY][:2]
+    U2 = U
+    U2.corr.loc[a, b] = U2.corr.loc[b, a] = 0.95
+    R2 = O.Result(True, "", R.w.copy(), R.before, R.after, R.trades.copy())
+    R2.w[a], R2.w[b] = 0.0, 0.10                      # a esce, b resta: a è un doppione di b
+    why = O.explain_trades(U2, R2, P, threshold=0.8)
+    if abs(R2.w[a] - U2.w0[a]) >= 1e-6:
+        assert any(tag == "Doppione" for tag, _ in why[a])
+
+
+def test_single_stocks_and_sector_etfs_do_not_grow_by_default(U):
+    U.meta["stock"] = False
+    k_stock = [k for k in U.meta.index if k != O.CASH_KEY and U.meta.loc[k, "held"]][0]
+    U.meta.loc[k_stock, "stock"] = True
+    R = O.optimize(U, O.Params(turnover=0.6))
+    assert R.w[k_stock] <= U.w0[k_stock] + 1e-6
+    assert O.narrow_mask(U)[list(U.meta.index).index(k_stock)]
+    assert O.SECTOR_RE.search("Amundi STOXX Europe 600 Utilities") and not O.SECTOR_RE.search("iShares MSCI World SRI")

@@ -155,6 +155,8 @@ def corr_table(rep, alpha: float, port_key: str) -> None:
 def simple_table(columns: list[str], rows: list[list[str]]) -> None:
     head = "<tr>" + "".join(f"<th>{esc(c)}</th>" for c in columns) + "</tr>"
     def cell(v):                                    # (testo, colore) = cella colorata e in grassetto
+        if isinstance(v, dict) and "html" in v:                 # cella già in HTML (chip colorati): chi la costruisce deve aver fatto l'escape
+            return f"<td>{v['html']}</td>"
         if isinstance(v, tuple):
             return f"<td style='color:{v[1]};font-weight:600'>{esc(str(v[0]))}</td>"
         return f"<td>{esc(str(v))}</td>"
@@ -178,8 +180,10 @@ def verdicts(items, summary=None) -> None:
         kind = "nd" if summary.level is None else f"l{summary.level}".replace("-", "m")
         sub = (f"Media di {summary.n} verdetti strutturali (rendimento e calo massimo sono solo contesto), livello {summary.score:+.1f} su una scala da −2 a +2"
                if summary.score is not None else "Servono almeno tre verdetti per una sintesi")
+        col = T.LV.get(summary.level) if summary.level is not None else None
+        sstyle = (f" style=\"border-left:6px solid {col[0]};background:linear-gradient(90deg,{col[1]} 0%,#ffffff 65%)\"" if col else "")
         st.markdown(
-            f"<div class='sumbar'><div><div class='kpi-l'>Ha senso nel tuo portafoglio?</div>"
+            f"<div class='sumbar'{sstyle}><div><div class='kpi-l'>Ha senso nel tuo portafoglio?</div>"
             f"<div style='margin-top:6px'><span class='pill pill-{kind} big'>{esc(summary.text)}</span></div>"
             f"<div class='kpi-s' style='margin-top:6px'>{esc(sub + (' · ' + summary.note if summary.note else ''))}</div></div>"
             f"<div class='sumscale'>{meter(summary.level)}<div class='labs'><span>Non ha senso</span>"
@@ -187,7 +191,9 @@ def verdicts(items, summary=None) -> None:
             unsafe_allow_html=True)
     cells = []
     for v in items:
-        cells.append(f"<div class='kpi' title=\"{esc(v.rule, quote=True)}\"><div class='kpi-l'>{esc(v.label)}</div>"
+        vc = T.LV.get(v.level) if v.level is not None else None
+        vstyle = f";border-top:4px solid {vc[0]};background:linear-gradient(180deg,{vc[1]} 0%,#ffffff 62%)" if vc else ""
+        cells.append(f"<div class='kpi' style=\"{vstyle[1:]}\" title=\"{esc(v.rule, quote=True)}\"><div class='kpi-l'>{esc(v.label)}</div>"
                      f"<div style='margin:7px 0 0 0'><span class='pill pill-{esc(v.kind)}' "
                      f"style='font-size:.85rem;padding:3px 11px'>{esc(v.text)}</span></div>{meter(v.level)}"
                      f"<div class='kpi-s'>{esc(v.detail)}</div></div>")

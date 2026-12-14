@@ -50,8 +50,16 @@ def test_user_candidates_add_remove_and_dedupe(tmp_path):
 
 def test_candidate_without_sfdr_is_rejected(monkeypatch):
     monkeypatch.setattr(X.etfinfo, "get", lambda isin, fetch=True: {"sfdr": False})
-    ok, why = X.load([{"isin": "IE00X", "ticker": "X.DE", "name": "Non ESG", "klass": "azioni"}])
+    ok, why = X.load([{"isin": "IE00X", "ticker": "X.MI", "name": "Non ESG", "klass": "azioni"}])
     assert ok == [] and "SFDR" in why[0]
+
+
+def test_candidate_not_on_borsa_italiana_is_rejected(monkeypatch):
+    monkeypatch.setattr(X.etfinfo, "get", lambda isin, fetch=True: {"sfdr": True})
+    ok, why = X.load([{"isin": "IE00X", "ticker": "X.DE", "name": "Xetra", "klass": "azioni"}])
+    assert ok == [] and "ETFplus" in why[0]
+    from corrtool.optimize import is_etfplus
+    assert is_etfplus("SGLD.MI") and not is_etfplus("IFFF.AS") and not is_etfplus("0P0001.F") and not is_etfplus(None)
 
 
 def test_saved_isins_map_back_to_universe_keys():

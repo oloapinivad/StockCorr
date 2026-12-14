@@ -412,3 +412,14 @@ def test_perf_sharpe_available_on_one_year_window():
     cash = pd.Series(np.linspace(100, 102, 52), index=idx)
     st_ = S.perf_stats(p, cash)
     assert st_ is not None and st_.sharpe is not None
+
+
+def test_history_remove_and_clear(tmp_path):
+    from corrtool import history
+    f = tmp_path / "h.json"
+    history.record("IE1", "A.MI", "A", f)
+    history.record("IE2", "B.MI", "B", f)
+    assert [d["ticker"] for d in history.remove("A.MI", f)] == ["B.MI"]
+    assert [d["ticker"] for d in history.load(f)] == ["B.MI"]
+    history.clear(f)
+    assert history.load(f) == []

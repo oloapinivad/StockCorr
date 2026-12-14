@@ -77,6 +77,21 @@ def _kind_mix(pp: PPData, uid: str) -> dict[str, float]:
     return {k: v / tot for k, v in mix.items()} if tot else {}
 
 
+SECTOR_RE = re.compile(r"\butil|energy|enrg|oil|gas\b|health|pharma|biotech|tech\b|technolog|semicond|financ|bank|insurance|consumer|staples|"
+                       r"discretionary|industrial|materials|mining|real estate|reit|telecom|communication|infrastructure|robot|water|clean|"
+                       r"new energy|defen[cs]e|gold miners", re.I)
+"""ETF settoriali o tematici (nome): in portafoglio possono restare o scendere, ma di default non aumentano: il calcolo, che guarda solo il passato,
+li preferirebbe perché oggi poco correlati con il mercato (es. utilities), e sono scommesse concentrate."""
+
+
+def narrow_mask(U: "Universe") -> np.ndarray:
+    """True per le posizioni «strette»: azioni singole e ETF settoriali/tematici (non la liquidità)."""
+    m = U.meta
+    stock = m["stock"].fillna(False).astype(bool).to_numpy() if "stock" in m else np.zeros(len(m), bool)
+    sect = np.array([bool(SECTOR_RE.search(str(n))) and k != CASH_KEY for k, n in zip(m.index, m["name"])])
+    return stock | sect
+
+
 COMMODITY_RE = re.compile(r"commodit|energy|oil|crude|petrol|gas\b|materie prime", re.I)
 
 
@@ -142,7 +157,12 @@ def _usd_returns(idx: pd.DatetimeIndex) -> pd.Series | None:
         return None
 
 
-def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, external=()) -> Universe:
+def is_etfplus(ticker: str | None) -> bool:
+    """Quotato su Borsa Italiana (ETFplus): ticker Yahoo con suffisso «.MI»."""
+    return str(ticker or "").strip().upper().endswith(".MI")
+
+
+def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, external=(), etfplus: bool = True) -> Universe:
     """Titoli in portafoglio (esclusi il fondo pensione) + liquidità + candidati: ETF/fondi con prezzi aggiornati e almeno un anno di storia."""
     ts = total_series(pp)
     vals = values_by_security(pp)
@@ -162,7 +182,10 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
         single_stock = any(len(p) > 1 and p[-1] == "Milano" for p in paths)
         fresh = (today - pr.index[-1]).days <= max_age_days
         if not held and (single_stock or not fresh):
-            continue                                 # candidati: solo fondi/ETF con prezzi aggiornati, niente azioni singole
+            continue
+        if not held and etfplus and not is_etfplus(r["ticker"]):
+            continue                                 # candidati: solo quotati su Borsa Italiana (ETFplus, ticker Yahoo «.MI»)
+                                        # candidati: solo fondi/ETF con prezzi aggiornati, niente azioni singole
         wr = S.weekly_returns(pr).iloc[-weeks:]
         if len(wr) < (8 if held else MIN_WEEKS):          # i titoli già in portafoglio contano sempre (anche se recenti)
             continue
@@ -285,7 +308,7 @@ class Params:
     proxies: dict | None = None                     # per i test: riferimenti dei fattori
     esg_no_cap: float = 0.0                         # quota massima di titoli non ESG
     esg_unk_cap: float | None = None                # quota massima di titoli non valutati (None = quella attuale)
-    locked: tuple[str, ...] = ()                    # chiavi che non si toccano
+    locked: tuple[str, ...] = ()                    # chiavi da non vendere: il peso non scende sotto quello attuale (può salire)
     candidates: tuple[str, ...] | None = None       # candidati ammessi (None = tutti)
     min_trade: float = 0.005                        # variazioni più piccole non si fanno
     pair_threshold: float = 0.8                     # due posizioni con correlazione >= soglia sono «lo stesso titolo» (come in «Candidati da rivedere»)
@@ -294,6 +317,7 @@ class Params:
     min_eur: float = 2000.0                         # minimo in euro per ogni operazione e per ogni posizione detenuta (0 = nessun minimo)
     ter_cap: float | None = None                    # tetto al costo annuo (TER) del portafoglio, frazione (None = nessuno)
     cost_weight: float = 0.18                       # quanto contano i costi (TER e operazioni) nella funzione obiettivo
+    grow_narrow: bool = False                       # True = anche azioni singole ed ETF settoriali/tematici già in portafoglio possono aumentare
     trade_cost: float = 0.0019                      # costo di ogni euro negoziato (spread + commissioni), frazione
 
 
@@ -317,13 +341,18 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     if P.candidates is not None:
         allowed = held | np.array([k in P.candidates for k in idx])
     bounds = []
+    narrow = narrow_mask(U)
     for i, k in enumerate(idx):
         lo, hi = 0.0, 1.0 if k == CASH_KEY else P.max_weight
         hi = max(hi, w0[i])              # una posizione già sopra il tetto non è costretta a scendere: non può solo crescere
+        if narrow[i] and held[i] and not P.grow_narrow:
+            hi = w0[i]                   # azioni singole e ETF settoriali già detenuti: possono scendere, non salire
         if not allowed[i]:
             hi = 0.0
-        if k in P.locked or (fixed and k in fixed):
-            lo = hi = (fixed or {}).get(k, w0[i])
+        if fixed and k in fixed:
+            lo = hi = fixed[k]
+        elif k in P.locked:
+            lo = w0[i]                   # «da non vendere» non vuol dire «da non comprare»: il peso può solo salire
         bounds.append((lo, max(hi, lo)))
     bounds += [(0, 1)] * (2 * N)
     Z, I = np.zeros((N, N)), np.eye(N)
@@ -434,11 +463,13 @@ def optimize(U: Universe, P: Params) -> Result:
     for _ in range(4):
         add = {}
         for k in idx:
-            if k == CASH_KEY or k in P.locked or k in fixed:
+            if k == CASH_KEY or k in fixed:
                 continue
             d = w[k] - w0[k]
             if abs(d) < thr:
                 add[k] = float(w0[k])
+            elif k in P.locked:
+                continue                                 # da non vendere: mai chiusa né ridotta, solo acquisti sopra il minimo
             elif 1e-4 < w[k] < pos_min:
                 add[k] = 0.0 if w[k] < w0[k] or w0[k] < 1e-4 else float(w0[k])
         if not add:
@@ -597,3 +628,87 @@ def scenario_coherence(U: Universe, proxies: dict[str, str | None] | None = None
             z = (sh[f] - exp) / sig if sig > 0 else 0.0
             rows.append({"scenario": n, "fattore": f, "ipotesi": sh[f], "atteso": exp, "z": z, "oltre": abs(z) > z_flag, "beta_mkt": b})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------- motivazione delle operazioni
+
+# Schema delle motivazioni (ordine di importanza): tag → che cosa vuol dire
+REASONS = {
+    "Doppione": "vendita: la posizione è molto correlata (≥ soglia) con un'altra che resta in portafoglio, quindi aggiunge poco",
+    "Anticorrelazione": "acquisto: si muove in modo opposto o molto diverso dal portafoglio (correlazione ≤ 0,2), quindi lo protegge",
+    "Volatilità": "pesa molto sul rischio del portafoglio (vendita) oppure ne aggiunge poco (acquisto: beta sul portafoglio basso)",
+    "Scenari": "perde molto (vendita) o guadagna (acquisto) nello scenario macro peggiore per il portafoglio di oggi",
+    "Quota": "porta la quota di azioni, obbligazioni o liquidità verso l'obiettivo scelto",
+    "Costo": "TER molto diverso dalla media del portafoglio",
+    "Nuovo": "strumento non ancora in portafoglio",
+}
+
+
+def explain_trades(U: Universe, R: Result, P: Params | None = None, threshold: float = 0.8) -> dict[str, list[tuple[str, str]]]:
+    """Per ogni operazione, fino a 3 motivazioni algebriche [(tag, dettaglio)] in ordine di importanza (vedi `REASONS`).
+    Solo spiegazioni dei numeri: il calcolo non ha un rendimento atteso, quindi nessuna motivazione parla di guadagni futuri."""
+    P = P or Params()
+    idx = U.meta.index
+    w0, w1 = U.w0, R.w.reindex(idx).fillna(0.0)
+    cov = U.cov.to_numpy()
+    sig = np.sqrt(np.clip(np.diag(cov), 1e-12, None))
+    m0 = cov @ w0.to_numpy()
+    var0 = float(w0.to_numpy() @ m0)
+    sp = np.sqrt(var0) if var0 > 0 else 1e-9
+    corr_p = pd.Series(m0 / (sig * sp), index=idx)                 # correlazione di ognuno con il portafoglio di oggi
+    beta_p = pd.Series(m0 / var0 if var0 > 0 else 0.0, index=idx)   # beta sul portafoglio
+    rshare = pd.Series(w0.to_numpy() * m0 / var0 if var0 > 0 else 0.0, index=idx)
+    ter = U.ter
+    ter0 = float((w0 * ter).sum())
+    S, p = scenario_matrix(U, P)
+    worst = None
+    if S is not None:
+        tot = S @ w0.to_numpy()
+        k = int(np.argmin(tot))
+        worst = (list(SCENARIOS)[k], S[k], float(tot[k]))
+    b, a = R.before, R.after
+    f = lambda x: f"{x:+.2f}".replace("-", "−").replace(".", ",")
+    pc = lambda x: f"{x:.0%}"
+    out: dict[str, list[tuple[str, str]]] = {}
+    for k in R.trades.index:
+        d = float(w1[k] - w0[k])
+        if abs(d) < 1e-6:
+            continue
+        name, tipo = U.meta.loc[k, "name"], U.meta.loc[k, "tipo"]
+        why: list[tuple[str, str]] = []
+        if k == CASH_KEY:
+            why.append(("Quota", f"liquidità e monetario {pc(b['monetario'])} → {pc(a['monetario'])}"))
+            out[k] = why
+            continue
+        if d < 0:
+            others = [j for j in idx if j not in (k, CASH_KEY) and w1[j] >= 0.01]
+            if others:
+                j = max(others, key=lambda j: U.corr.loc[k, j])
+                if U.corr.loc[k, j] >= threshold:
+                    why.append(("Doppione", f"{U.meta.loc[j, 'name']} (r {U.corr.loc[k, j]:.2f})".replace(".", ",")))
+            if rshare[k] >= 0.03 and rshare[k] >= 1.3 * w0[k]:
+                why.append(("Volatilità", f"{pc(rshare[k])} del rischio con il {pc(w0[k])} del patrimonio"))
+            if worst is not None and worst[1][idx.get_loc(k)] < 0 and worst[2] < 0 and w0[k] * worst[1][idx.get_loc(k)] / worst[2] >= 0.25:
+                why.append(("Scenari", f"{pc(w0[k] * worst[1][idx.get_loc(k)] / worst[2])} della perdita in «{worst[0]}»"))
+        else:
+            if tipo in ("candidato", "esterno"):
+                tema = U.meta.loc[k, "tema"] if "tema" in U.meta and isinstance(U.meta.loc[k, "tema"], str) else ""
+                why.append(("Nuovo", tema or "strumento nuovo"))
+            if corr_p[k] <= 0.2:
+                why.append(("Anticorrelazione", f"r {f(corr_p[k])} con il portafoglio"))
+            if beta_p[k] <= 0.6 and w0.get(k, 0) < 0.5:
+                why.append(("Volatilità", f"beta {beta_p[k]:.2f} sul portafoglio, aggiunge poco rischio".replace(".", ",")))
+            if worst is not None and worst[1][idx.get_loc(k)] > 0:
+                why.append(("Scenari", f"{worst[1][idx.get_loc(k)]:+.1%} in «{worst[0]}», lo scenario peggiore di oggi".replace(".", ",")))
+        for kl, lab in (("azioni", "azioni"), ("obbligazioni", "obbligazioni")):
+            if U.meta.loc[k, kl] >= 0.5 and abs(a[kl] - b[kl]) >= 0.01 and (d < 0) == (a[kl] < b[kl]):
+                why.append(("Quota", f"{lab} {pc(b[kl])} → {pc(a[kl])}"))
+                break
+        t = ter.get(k, 0.0)
+        if abs(t - ter0) >= 0.003 and t > 0:
+            if (d < 0 and t > ter0) or (d > 0 and t < ter0):
+                why.append(("Costo", f"TER {t:.2%} contro {ter0:.2%} del portafoglio".replace(".", ",")))
+        order = list(REASONS)
+        why.sort(key=lambda x: order.index(x[0]))
+        out[k] = why[:3] or [("Quota", "riequilibrio dei pesi")]
+    return out

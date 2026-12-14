@@ -29,3 +29,14 @@ def record(query: str, ticker: str, name: str, path: Path = HISTORY_FILE, now: f
     if key(items) != key(old):
         path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
     return items
+
+
+def remove(ticker: str, path: Path = HISTORY_FILE) -> list[dict]:
+    """Toglie un titolo dalla cronologia (per ticker)."""
+    items = [d for d in load(path) if d.get("ticker") != ticker]
+    path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    return items
+
+
+def clear(path: Path = HISTORY_FILE) -> None:
+    path.write_text("[]", encoding="utf-8")
