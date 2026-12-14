@@ -29,7 +29,7 @@ def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, c
 
 
 SETTINGS = DATA / "interventi.yaml"
-_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_unk", "iv_esg_no",
+_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_narrow", "iv_unk", "iv_esg_no",
          *[f"iv_p{i}" for i in range(5)]]
 _SAVED: dict = {}
 
@@ -71,7 +71,7 @@ def _reset(m0: dict) -> None:
         st.session_state.pop(k, None)
     _SAVED.pop("locked_isin", None)
     _SAVED.pop("use_isin", None)
-    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_narrow=5, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
                             iv_mon=(0, math.ceil(m0["monetario"] * 100)),
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
@@ -91,6 +91,61 @@ def _why_html(items) -> str:
     return "<div style='text-align:left'>" + "".join(f"<span style='display:inline-block;background:{WHY_COL[t][0]};color:{WHY_COL[t][1]};border-radius:999px;padding:1px 9px;margin:1px 4px 1px 0;"
                    f"font-size:.78rem;font-weight:600'>{_h.escape(t)}</span><span style='font-size:.8rem;color:#4b5563;margin-right:8px'>{_h.escape(d)}</span>"
                    for t, d in items) + "</div>"
+
+
+CONF = {"alta": ("#d7f0e1", "#14663a"), "media": ("#fdf1e3", "#8f4f0a"), "bassa": ("#fde4e4", "#b42323")}
+
+_CSS = """<style>
+.tg{display:grid;grid-template-columns:minmax(220px,2.2fr) 1fr 1.3fr 1.1fr;gap:6px 16px;align-items:center;padding:10px 14px;border-radius:12px;margin:6px 0;border-left:5px solid var(--c)}
+.tg.buy{--c:#2f9e6b;background:linear-gradient(90deg,#eaf7f0,#fff)}.tg.sell{--c:#d1495b;background:linear-gradient(90deg,#fdeeee,#fff)}.tg.new{--c:#8a5fb0;background:linear-gradient(90deg,#f3ecfa,#fff)}
+.tg .nm{font-weight:700;font-size:.95rem;color:#1f2937}.tg .sub{font-size:.78rem;color:#4b5563}.tg .amt{font-weight:800;font-size:1.15rem;color:var(--c)}
+.tg .bar{height:8px;border-radius:6px;background:#e5e7eb;position:relative;overflow:hidden}.tg .bar i{position:absolute;left:0;top:0;height:100%;border-radius:6px}
+.tg .b0{background:#c7cbd4}.tg .b1{background:var(--c);opacity:.85}
+.tg .why{grid-column:1/-1}.tg .alt{grid-column:1/-1;font-size:.82rem;background:#fff;border:1px dashed #8a5fb0;border-radius:8px;padding:4px 10px;color:#3b2b57}
+.tg-h{font-weight:800;font-size:.85rem;letter-spacing:.04em;text-transform:uppercase;margin:14px 0 2px}
+.cf{display:inline-block;border-radius:999px;padding:1px 10px;font-weight:700;font-size:.8rem}
+</style>"""
+
+
+def _trades_html(U, mv, WHY, ST, ALT) -> list:
+    """Operazioni come righe-scheda: gruppo «Compra» e «Vendi», importo in evidenza, barre dei pesi, confidenza e motivazioni."""
+    import html as _h
+    names = U.meta["name"]
+
+    def card(r) -> str:
+        buy = r.var_euro > 0
+        k = r.Index
+        cash = k == O.CASH_KEY
+        new = r.tipo in ("candidato", "esterno") and buy
+        verb = ("Accantona" if buy else "Libera") if cash else ("Compra" if buy else "Vendi")
+        what = "Liquidità" if cash else r.name
+        isin = U.meta["isin"].get(k, "") if not cash else ""
+        isin = isin if isinstance(isin, str) else ""
+        share = float(ST.loc[k, "p_compra" if buy else "p_vende"]) if k in ST.index else float("nan")
+        lab = "alta" if share >= 0.8 else "media" if share >= 0.5 else "bassa"
+        conf = (f"<span class='cf' style='background:{CONF[lab][0]};color:{CONF[lab][1]}'>Confidenza {lab}</span>"
+                f"<div class='sub'>{share:.0%} delle prove</div>") if share == share else "<span class='sub'>n.d.</span>"
+        mx = max(r.peso_oggi, r.peso_nuovo, 0.05)
+        bars = (f"<div class='sub'>{r.peso_oggi:.1%} → <b>{r.peso_nuovo:.1%}</b></div>".replace(".", ",") +
+                f"<div class='bar'><i class='b0' style='width:{r.peso_oggi / mx * 100:.0f}%'></i></div><div class='bar' style='margin-top:3px'><i class='b1' style='width:{r.peso_nuovo / mx * 100:.0f}%'></i></div>")
+        tag = " <span class='cf' style='background:#efe5f7;color:#5b3a8a'>NUOVO</span>" if new else ""
+        alt = ""
+        if k in ALT:
+            j, pj = ALT[k]
+            alt = (f"<div class='alt'>💡 Dubbio su questo acquisto: alternativa della stessa classe <b>{_h.escape(names[j])}</b>, "
+                   f"proposta in {pj:.0%} delle prove.</div>")
+        return (f"<div class='tg {'new' if new else 'buy' if buy else 'sell'}'>"
+                f"<div><div class='nm'>{verb} · {_h.escape(what)}{tag}</div><div class='sub'>{_h.escape(isin)} {_h.escape(ESG_LAB.get(r.esg, r.esg))}</div></div>"
+                f"<div class='amt'>{'+' if buy else '−'}{eur(abs(r.var_euro))}</div><div>{bars}</div><div>{conf}</div>"
+                f"<div class='why'>{_why_html(WHY.get(k, []))}</div>{alt}</div>")
+
+    out = []
+    for title, sel, col in (("Da comprare", mv[mv["var_euro"] > 0].sort_values("var_euro", ascending=False), "#2f9e6b"),
+                            ("Da vendere", mv[mv["var_euro"] < 0].sort_values("var_euro"), "#d1495b")):
+        if len(sel):
+            out.append(("h", f"<div class='tg-h' style='color:{col}'>{title}</div>", None))
+            out += [("c", card(r), r.Index) for r in sel.itertuples()]
+    return out
 
 
 def _delta_colors(deltas, eps: float, good_if_up: bool = True, new=None) -> list[str]:
@@ -140,7 +195,7 @@ def _weights_chart(tr) -> go.Figure:
     return fig
 
 
-def render(cfg) -> None:
+def render(cfg, opener=None) -> None:
     C.page_title("Possibili interventi",
                  "Spunti matematici per riequilibrare il portafoglio reale: scegli quanto essere azionario e quanto esposto all'onda AI, il calcolo "
                  "cerca i pesi con meno sovrapposizione e che reggono meglio la media di cinque scenari macro. Il criterio ESG/SRI resta sempre un vincolo.")
@@ -218,6 +273,8 @@ def render(cfg) -> None:
                       help="Spento (consigliato): azioni singole (es. Campari, Iren) ed ETF settoriali o tematici (utilities, energia...) possono restare o "
                            "scendere, non salire. Il calcolo guarda solo il passato e li preferirebbe perché oggi poco correlati con il mercato, "
                            "ma sono scommesse concentrate: per diversificare meglio usare ETF larghi (mondo, bassa volatilità).")
+            st.slider("Tetto per ogni azione singola o ETF settoriale (%)", 1, 25, key="iv_narrow",
+                      help="Vale per azioni singole ed ETF settoriali o tematici (salute, utilities, energia...), anche nuovi: nessuno supera questa quota del portafoglio.")
             st.toggle("Solo strumenti quotati su Borsa Italiana (ETFplus)", key="iv_mi",
                       help="I nuovi acquisti proposti devono avere un ticker «.MI» su Yahoo (Borsa Italiana). Spento: ammette anche altre borse "
                            "(Xetra, Amsterdam, Parigi, Svizzera) e fondi comuni. Le posizioni che hai già non sono toccate da questo filtro.")
@@ -238,7 +295,7 @@ def render(cfg) -> None:
             notes = [f"{n}: {m}" for n, m in zip(U.meta["name"], U.meta.get("nota", [])) if isinstance(m, str) and m]
             if notes:
                 st.caption("Attenzione, " + "; ".join(notes) + ". Un fondo piccolo può chiudere o avere spread larghi.")
-            cands = {k: n for k, n in U.meta["name"].items() if not U.meta.loc[k, "held"]}
+            cands = {k: n for k, n in U.meta["name"].items() if not U.meta.loc[k, "held"] and U.meta.loc[k, "tipo"] != "riferimento"}
             dflt = [k for k in cands if U.meta.loc[k, "esg"] in (O.ESG_OK, O.ESG_NEUTRAL) and not U.meta.loc[k].get("nota")]
             if "iv_use" not in st.session_state:
                 sv = _isin_to_keys(U, _SAVED.get("use_isin"))
@@ -261,7 +318,7 @@ def render(cfg) -> None:
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
                  monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
                  scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
-                  esg_no_cap=1.0 if esg_no else 0.0, grow_narrow=bool(st.session_state.get("iv_grow", False)), esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
+                  esg_no_cap=1.0 if esg_no else 0.0, narrow_cap=st.session_state.get("iv_narrow", 5) / 100, grow_narrow=bool(st.session_state.get("iv_grow", False)), esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
     R = O.optimize(U, P)
     _save_settings(U)
 
@@ -317,22 +374,25 @@ def render(cfg) -> None:
         if mv.empty:
             st.caption("Nessuna operazione: i vincoli lasciano il portafoglio com'è.")
         else:
-            rows = []
             WHY = O.explain_trades(U, R, P, cfg.redundancy_threshold)
-            for r in mv.itertuples():
-                what = "Liquidità" if r.Index == O.CASH_KEY else r.name
-                verb = "Vendi" if r.var_euro < 0 else "Compra"
-                if r.Index == O.CASH_KEY:
-                    verb = "Libera" if r.var_euro < 0 else "Accantona"
-                is_new = r.tipo in ("candidato", "esterno") and r.var_euro > 0
-                col = NEW_TXT if is_new else UP_TXT if r.var_euro > 0 else DOWN_TXT
-                sign = "+" if r.var_euro > 0 else "−"
-                isin = U.meta["isin"].get(r.Index, "") if r.Index != O.CASH_KEY else ""
-                rows.append([(f"{verb} · {what}" + (" · NUOVO" if is_new else ""), col), (isin if isinstance(isin, str) else "", col),
-                             (f"{sign}{eur(abs(r.var_euro))}", col),
-                             (f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), col), {"html": _why_html(WHY.get(r.Index, []))},
-                             ESG_LAB.get(r.esg, r.esg)])
-            C.simple_table(["Operazione", "ISIN", "Importo", "Peso", "Perché", "ESG"], rows)
+            sig_ = (repr(P), tuple(round(float(x), 5) for x in R.w.to_numpy()))
+            if st.session_state.get("iv_stab", (None,))[0] != sig_:
+                with st.spinner("Verifico la solidità delle operazioni su 30 versioni della storia..."):
+                    st.session_state["iv_stab"] = (sig_, O.stability(U, P, n=30))
+            ST = st.session_state["iv_stab"][1]
+            ALT = O.alternatives(U, ST, R)
+            st.markdown(_CSS + "<style>[class*='st-key-insp_'] button{margin-top:-14px;padding:0 4px;min-height:1.4rem;font-size:.82rem;color:#3b4bc0}</style>", unsafe_allow_html=True)
+            for kind, html_, k in _trades_html(U, mv, WHY, ST, ALT):
+                st.markdown(html_, unsafe_allow_html=True)
+                if kind == "c" and k != O.CASH_KEY and opener is not None:
+                    c1, c2 = st.columns([1, 1.2])
+                    if c1.button("🔍 Apri la scheda del titolo", key=f"insp_{k}", type="tertiary"):
+                        opener(U.meta.loc[k, "isin"], U.meta.loc[k, "name"])
+                    if k in ALT and c2.button(f"🔍 Scheda dell'alternativa: {U.meta['name'][ALT[k][0]][:32]}", key=f"insp_alt_{k}", type="tertiary"):
+                        opener(U.meta.loc[ALT[k][0], "isin"], U.meta.loc[ALT[k][0], "name"])
+            st.caption(f"Confidenza = in quante delle {ST.attrs.get('n', 0)} versioni ricampionate della storia (settimane a blocchi di 4) il calcolo propone la stessa direzione: "
+                       "alta ≥ 80%, media 50-79%, bassa < 50%. Non è una probabilità di guadagno: dice quanto la proposta dipende dal periodo scelto. "
+                       "Per gli acquisti dubbi si indica un'alternativa della stessa classe che regge meglio.")
             with st.expander("Schema delle motivazioni"):
                 st.markdown("\n".join(f"- **{k}**: {v}" for k, v in O.REASONS.items()) +
                             "\n\nSono spiegazioni dei numeri (correlazioni, rischio, scenari, costi), non previsioni di rendimento.")

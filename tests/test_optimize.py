@@ -344,3 +344,49 @@ def test_single_stocks_and_sector_etfs_do_not_grow_by_default(U):
     assert R.w[k_stock] <= U.w0[k_stock] + 1e-6
     assert O.narrow_mask(U)[list(U.meta.index).index(k_stock)]
     assert O.SECTOR_RE.search("Amundi STOXX Europe 600 Utilities") and not O.SECTOR_RE.search("iShares MSCI World SRI")
+
+
+def test_money_market_not_sold_while_cash_idle():
+    """Il monetario rende, la liquidità no: se il tetto monetario obbliga a scendere, si spende la liquidità, non si vende XEON."""
+    U = make_universe()
+    mm = [k for k in U.meta.index if U.meta.loc[k, "monetario"] > 0.5 and k != O.CASH_KEY]
+    if not mm or U.w0[O.CASH_KEY] <= 0.02:
+        pytest.skip("universo di prova senza monetario e liquidità")
+    r = O.optimize(U, O.Params(turnover=0.8, monetary=(0.0, float(U.w0[mm].sum() + U.w0[O.CASH_KEY]) - 0.03)))
+    assert r.w[mm].sum() >= U.w0[mm].sum() - 1e-3
+
+
+def test_narrow_cap_limits_sector_etf():
+    U = make_universe()
+    k = [x for x in U.meta.index if x != O.CASH_KEY][0]
+    U.meta["name"] = U.meta["name"].astype(object)
+    U.meta.loc[k, "name"] = "Fake World Health Care ESG"
+    U.meta.loc[k, "held"] = False
+    U.meta.loc[k, "value"] = 0.0                                # strumento nuovo (peso attuale 0)
+    i = list(U.meta.index).index(k)
+    lo, hi = O._system(U, O.Params(narrow_cap=0.05, candidates=(k,), max_weight=0.5))[4][i]
+    assert hi == pytest.approx(0.05)
+
+
+def test_reference_instruments_are_not_buyable():
+    U = make_universe()
+    k = [x for x in U.meta.index if x != O.CASH_KEY and U.meta.loc[x, "held"]][0]
+    U.meta.loc[k, "held"] = False
+    U.meta["tipo"] = U.meta["tipo"].astype(object)
+    U.meta.loc[k, "tipo"] = "riferimento"
+    U.meta.loc[k, "value"] = 0.0
+    i = list(U.meta.index).index(k)
+    assert O._system(U, O.Params())[4][i][1] == 0.0
+
+
+def test_stability_and_alternatives():
+    U = make_universe()
+    P = O.Params(turnover=0.6)
+    R = O.optimize(U, P)
+    S = O.stability(U, P, n=8)
+    assert S.attrs["n"] >= 1 and {"p_compra", "p_vende", "mediana"} <= set(S.columns)
+    assert ((S.p_compra >= 0) & (S.p_compra <= 1)).all()
+    A = O.alternatives(U, S, R)
+    for k, (j, p) in A.items():                                   # ogni alternativa è della stessa classe, non in proposta e più robusta
+        dom = U.meta[list(O.KLASS)].idxmax(axis=1)
+        assert dom[k] == dom[j] and p >= S.loc[k, "p_compra"] + 0.1 - 1e-9

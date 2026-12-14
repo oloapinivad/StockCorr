@@ -183,16 +183,20 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
         fresh = (today - pr.index[-1]).days <= max_age_days
         if not held and (single_stock or not fresh):
             continue
+        ref = False
         if not held and etfplus and not is_etfplus(r["ticker"]):
-            continue                                 # candidati: solo quotati su Borsa Italiana (ETFplus, ticker Yahoo «.MI»)
-                                        # candidati: solo fondi/ETF con prezzi aggiornati, niente azioni singole
+            # candidati: solo quotati su Borsa Italiana (ETFplus, ticker Yahoo «.MI»). Fanno eccezione i riferimenti degli scenari macro
+            # (es. governativi euro 3-5a): restano nell'universo solo come fattori, mai come strumenti acquistabili (senza di loro gli scenari si spengono)
+            if not any(all(t in r["name"].lower() for t in pats) for pats in PROXY_MATCH.values()):
+                continue
+            ref = True
         wr = S.weekly_returns(pr).iloc[-weeks:]
         if len(wr) < (8 if held else MIN_WEEKS):          # i titoli già in portafoglio contano sempre (anche se recenti)
             continue
         rets[uid] = wr
         rows.append({"key": uid, "name": r["name"].strip(), "isin": r["isin"], **{k: mix.get(k, 0.0) for k in KLASS},
                      "esg": _esg(pp, uid), "srri": _srri(pp, uid), "value": value if held else 0.0, "held": held,
-                     "tipo": "titolo" if held else "candidato", "stock": single_stock})
+                     "tipo": "titolo" if held else ("riferimento" if ref else "candidato"), "stock": single_stock})
     for e in external:                                   # ETF verificati fuori da PP (corrtool.external): già filtrati per SFDR e storia
         wr = S.weekly_returns(e.prices).iloc[-weeks:]
         key = "ext:" + e.isin
@@ -313,10 +317,11 @@ class Params:
     min_trade: float = 0.005                        # variazioni più piccole non si fanno
     pair_threshold: float = 0.8                     # due posizioni con correlazione >= soglia sono «lo stesso titolo» (come in «Candidati da rivedere»)
     pair_weight: float = 60.0                       # peso della penalità sui doppioni (0 = disattivata)
-    cash_drag: float = 0.02                         # rendimento annuo perso tenendo liquidità sul conto invece del monetario (≈ tasso a breve): si usa prima la liquidità
+    cash_drag: float = 0.05                         # peso della liquidità ferma sul conto (non rende, XEON ≈ 2% l'anno): sempre meglio spenderla o metterla in monetario che vendere il monetario
     min_eur: float = 2000.0                         # minimo in euro per ogni operazione e per ogni posizione detenuta (0 = nessun minimo)
     ter_cap: float | None = None                    # tetto al costo annuo (TER) del portafoglio, frazione (None = nessuno)
     cost_weight: float = 0.18                       # quanto contano i costi (TER e operazioni) nella funzione obiettivo
+    narrow_cap: float = 0.05                        # tetto per ogni azione singola o ETF settoriale/tematico (anche nuovo); chi è già sopra non è costretto a scendere
     grow_narrow: bool = False                       # True = anche azioni singole ed ETF settoriali/tematici già in portafoglio possono aumentare
     trade_cost: float = 0.0019                      # costo di ogni euro negoziato (spread + commissioni), frazione
 
@@ -340,6 +345,7 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     allowed = np.ones(N, bool)
     if P.candidates is not None:
         allowed = held | np.array([k in P.candidates for k in idx])
+    allowed &= (U.meta["tipo"] != "riferimento").to_numpy() | held         # i riferimenti degli scenari non sono acquistabili
     bounds = []
     narrow = narrow_mask(U)
     for i, k in enumerate(idx):
@@ -347,6 +353,8 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
         hi = max(hi, w0[i])              # una posizione già sopra il tetto non è costretta a scendere: non può solo crescere
         if narrow[i] and held[i] and not P.grow_narrow:
             hi = w0[i]                   # azioni singole e ETF settoriali già detenuti: possono scendere, non salire
+        elif narrow[i]:
+            hi = min(hi, max(P.narrow_cap, w0[i]))   # tetto 5% (default) per le scommesse settoriali
         if not allowed[i]:
             hi = 0.0
         if fixed and k in fixed:
@@ -711,4 +719,67 @@ def explain_trades(U: Universe, R: Result, P: Params | None = None, threshold: f
         order = list(REASONS)
         why.sort(key=lambda x: order.index(x[0]))
         out[k] = why[:3] or [("Quota", "riequilibrio dei pesi")]
+    return out
+
+
+# ---------------------------------------------------------------- robustezza (bootstrap)
+
+def resample(U: Universe, rng: np.random.Generator, block: int = 4) -> Universe:
+    """Universo «alternativo»: stesse settimane ricampionate a blocchi (con reinserimento). Covarianza, correlazioni e beta ricalcolati."""
+    n = len(U.ret)
+    starts = rng.integers(0, n - block + 1, size=int(np.ceil(n / block)))
+    pos = np.concatenate([np.arange(s, s + block) for s in starts])[:n]
+    R = U.ret.iloc[pos].copy()
+    R.index = U.ret.index                                         # stesso asse dei tempi: la sequenza cambia, non le date
+    ann = _psd(R.cov().to_numpy() * 52)
+    sd = np.sqrt(np.diag(ann))
+    cm = ann / np.outer(np.where(sd > 0, sd, 1), np.where(sd > 0, sd, 1))
+    np.fill_diagonal(cm, 1.0)
+
+    def beta(name):
+        k = next((c for c in R.columns if U.meta.loc[c, "name"] == name), None) if name else None
+        if k is None:
+            return pd.Series(0.0, index=R.columns)
+        return pd.Series({c: float(np.cov(R[c], R[k])[0, 1] / np.var(R[k], ddof=1)) if R[c].std() > 0 else 0.0 for c in R.columns})
+
+    fx = None if U.fx is None else U.fx.reset_index(drop=True).iloc[pos].set_axis(U.ret.index) if len(U.fx) == n else U.fx
+    return replace(U, ret=R, cov=pd.DataFrame(ann, index=R.columns, columns=R.columns),
+                               corr=pd.DataFrame(cm, index=R.columns, columns=R.columns), beta_nq=beta(U.nq_name), beta_mkt=beta(U.mkt_name), fx=fx)
+
+
+def stability(U: Universe, P: Params, n: int = 60, seed: int = 0, block: int = 4) -> pd.DataFrame:
+    """Quanto è solida ogni operazione: ripete il calcolo su `n` ricampionamenti della storia. Per posizione: quota di prove con acquisto / vendita
+    e variazione mediana di peso. Operazioni che cambiano segno da una prova all'altra dipendono dal campione, non dai dati: da non seguire."""
+    rng = np.random.default_rng(seed)
+    d = []
+    for _ in range(n):
+        try:
+            r = optimize(resample(U, rng, block), P)
+        except Exception:
+            continue
+        if r.ok:
+            d.append((r.w.reindex(U.meta.index).fillna(0.0) - U.w0).to_numpy())
+    D = np.array(d)
+    thr = 0.005
+    out = pd.DataFrame({"name": U.meta["name"], "mediana": np.median(D, axis=0), "p_compra": (D > thr).mean(axis=0), "p_vende": (D < -thr).mean(axis=0)}, index=U.meta.index)
+    out["solida"] = (out[["p_compra", "p_vende"]].max(axis=1) >= 0.8)
+    out.attrs["n"] = len(D)
+    return out
+
+
+def alternatives(U: Universe, S: pd.DataFrame, R: Result, floor: float = 0.8, min_alt: float = 0.3, margin: float = 0.1) -> dict[str, tuple[str, float]]:
+    """Per ogni acquisto dubbio (comprato in meno di `floor` delle prove) un'alternativa: strumento della stessa classe, non già in proposta, che le prove
+    comprano più spesso (>= `min_alt` e almeno `margin` sopra l'originale); a parità, quello più correlato all'originale (si somigliano, ma regge meglio). {chiave: (alternativa, quota prove)}."""
+    dom = U.meta[list(KLASS)].idxmax(axis=1)
+    big = R.trades["var_euro"] >= 0.005 * U.total                 # solo acquisti veri, non gli spiccioli
+    bought = set(R.trades.index[big])
+    out = {}
+    for k in bought:
+        if k == CASH_KEY or k not in S.index or S.loc[k, "p_compra"] >= floor:
+            continue
+        pool = [j for j in S.index if j not in bought and j != CASH_KEY and dom[j] == dom[k] and S.loc[j, "p_compra"] >= min_alt
+                and U.meta.loc[j, "tipo"] != "riferimento" and S.loc[j, "p_compra"] >= S.loc[k, "p_compra"] + margin]
+        if pool:
+            j = max(pool, key=lambda x: (round(float(S.loc[x, "p_compra"]), 2), float(U.corr.loc[k, x])))
+            out[k] = (j, float(S.loc[j, "p_compra"]))
     return out

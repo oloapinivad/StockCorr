@@ -1060,8 +1060,19 @@ def page_recap():
     portfolio_analysis(("posizioni", "rischio", "esg", "matrice"))
 
 
+def open_title(isin: str, name: str) -> None:
+    """Apre la scheda di un titolo: in portafoglio → valutazione a ritroso (Recap); altrimenti → «Cerca un titolo» con l'ISIN già inserito."""
+    held = next((p for p in cfg.portfolio if (isin and p.isin and p.isin.upper() == str(isin).upper()) or p.name == name), None)
+    if held:
+        st.session_state.pos = held.name
+        st.session_state.scroll_top = True
+        st.switch_page(PAGES["recap"])
+    st.session_state.q_raw = isin
+    st.switch_page(PAGES["evaluate"])
+
+
 def page_interventi():
-    optimize_page.render(cfg)
+    optimize_page.render(cfg, open_title)
     portfolio_analysis(("sovrapposizioni",), show_period=False)
 
 
