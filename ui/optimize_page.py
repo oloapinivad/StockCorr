@@ -5,10 +5,11 @@ import math
 
 import plotly.graph_objects as go
 import streamlit as st
+import yaml
 
 from corrtool import external as X
 from corrtool import optimize as O
-from corrtool.config import config_signature
+from corrtool.config import DATA, config_signature
 from corrtool.ppdata import load_pp
 
 from . import components as C
@@ -27,9 +28,49 @@ def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, c
     return O.build_universe(load_pp(pp_file), external=ext), why
 
 
+SETTINGS = DATA / "interventi.yaml"
+_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_unk", "iv_esg_no",
+         *[f"iv_p{i}" for i in range(5)]]
+_SAVED: dict = {}
+
+
+def _load_saved() -> dict:
+    try:
+        d = yaml.safe_load(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
+    except Exception:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def _isin_to_keys(U, isins):
+    """ISIN salvati → chiavi dell'universo attuale (None se non c'è nulla di salvato)."""
+    if isins is None:
+        return None
+    by = {r.isin: k for k, r in U.meta.iterrows() if isinstance(r.isin, str) and r.isin}
+    return [by[i] for i in isins if i in by]
+
+
+def _save_settings(U) -> None:
+    """Ricorda le ultime scelte (cursori, posizioni da non vendere, strumenti nuovi) in interventi.yaml: il prossimo intervento riparte da lì."""
+    cur = {k: (list(st.session_state[k]) if isinstance(st.session_state.get(k), tuple) else st.session_state.get(k)) for k in _KEYS if k in st.session_state}
+    isin = U.meta["isin"]
+    cur["locked_isin"] = [isin[k] for k in st.session_state.get("iv_locked", []) if k in isin.index and isin[k]]
+    cur["use_isin"] = [isin[k] for k in st.session_state.get("iv_use", []) if k in isin.index and isin[k]]
+    if cur != st.session_state.get("_iv_saved"):
+        try:
+            SETTINGS.write_text("# Ultime scelte in «Interventi» (scritto dall'app)\n" + yaml.safe_dump(cur, allow_unicode=True, sort_keys=True), encoding="utf-8")
+            st.session_state["_iv_saved"] = cur
+        except OSError:
+            pass
+
+
 def _reset(m0: dict) -> None:
     """Torna al portafoglio attuale: stessa quota azionaria, stessa esposizione AI, il calcolo riduce solo sovrapposizione e rischio negli scenari."""
-    st.session_state.update(iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+    for k in ("iv_locked", "iv_use"):                           # posizioni da non vendere e strumenti nuovi tornano ai default
+        st.session_state.pop(k, None)
+    _SAVED.pop("locked_isin", None)
+    _SAVED.pop("use_isin", None)
+    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
                             iv_mon=(0, math.ceil(m0["monetario"] * 100)),
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
@@ -87,10 +128,15 @@ def render(cfg) -> None:
     # ------------------------------------------------------------ controlli
     if "iv_delta" not in st.session_state:
         _reset(m0)
+        _SAVED.clear()
+        _SAVED.update(_load_saved())
+        for k in _KEYS:                                          # riparti dalle ultime scelte salvate
+            if k in _SAVED:
+                st.session_state[k] = tuple(_SAVED[k]) if isinstance(_SAVED[k], list) else _SAVED[k]
     nq0 = m0["beta_nq"]
     with C.box():
         C.section("1 · Che portafoglio vuoi?", ["interventi", "scenari"],
-                  "Il punto di partenza è il portafoglio attuale: con i cursori fermi il calcolo cambia il meno possibile e toglie solo sovrapposizione.")
+                  "Il punto di partenza è il portafoglio attuale (o le tue ultime scelte, ricordate): con i cursori fermi il calcolo cambia il meno possibile.")
         c1, c2 = st.columns(2)
         delta = c1.slider("Aggressività: quota azionaria rispetto a oggi", -20, 20, key="iv_delta", format="%+d punti",
                           help=f"Azioni ↔ obbligazioni. Oggi le azioni sono il {m0['azioni']:.0%} (comprese quelle dei fondi misti); la quota dopo gli "
@@ -103,74 +149,80 @@ def render(cfg) -> None:
         free_ai = st.session_state.get("iv_ai_free", False)
         c2.caption("Esposizione AI libera." if free_ai else
                    f"Perdita se il Nasdaq-100 cala del 30%: tra {pct(0.3 * nq0 * ai / 100 * 0.9)} e {pct(0.3 * nq0 * ai / 100 * 1.1)} (oggi {pct(0.3 * nq0)}).")
-        c3, c4 = st.columns([3, 2], vertical_alignment="bottom")
-        c4.toggle("Distingui per area geografica", key="iv_geo", value=True,
-                  help="Due fondi di aree diverse (es. Europa e Globale) non contano come doppioni anche se molto correlati. Spento: conta solo la correlazione.")
-        sw = c3.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
-                       help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
-        c5, c6, c7 = st.columns(3)
-        mon = c5.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
-                        help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
-                             "rifugio gratuito e ne accumulerebbe troppi.")
-        cap = c6.slider("Tetto per posizione", 5, 60, key="iv_cap", format="%d%%",
-                        help="Una posizione già sopra il tetto non viene costretta a scendere: può solo non crescere.")
-        cost = c7.slider("Attenzione ai costi e alla rotazione", 0, 100, key="iv_cost", format="%d%%",
-                         help="Quanto pesano nel calcolo il costo delle operazioni e il TER dei fondi: più è alto, meno si compra e si vende. "
-                              "Con 0% il calcolo muove fino al 30% del patrimonio; a 100% di solito non cambia niente, perché ogni operazione "
-                              "deve valere il suo costo.")
-        c9, c10 = st.columns(2)
-        c9.toggle("Il costo annuo (TER) non deve aumentare", key="iv_ter_cap",
-                  help=f"TER ponderato oggi: {m0['ter']:.2%}".replace(".", ",") + (" (manca il costo di: " + ", ".join(U.ter_missing) + ", conteggiato a 0)" if U.ter_missing else "") + ".")
-        tc = c10.number_input("Costo per euro negoziato (%)", 0.0, 2.0, key="iv_tc", step=0.05, format="%.2f",
-                              help="Spread + commissioni per ogni acquisto o vendita (default 0,19%, il costo delle tue operazioni).")
-        if U.ter_missing:
-            st.caption("TER non noto per " + ", ".join(U.ter_missing) + ": aggiungilo in `costi.yaml` (ISIN: costo annuo %) per includerlo.")
-        st.button("↺ Torna al portafoglio attuale", on_click=_reset, args=(m0,))
-    with C.box():
-        C.section("2 · ESG, posizioni e scenari", ["ai_bubble"], "Il criterio ESG resta un vincolo: nessun titolo dubbio aumenta.")
-        c1, c2 = st.columns(2)
-        unk = c1.toggle("Consenti di aumentare i titoli non ancora valutati ESG", False,
-                        help="Titoli senza classificazione di sostenibilità in PP (oggi: azioni singole). Spento = non aumentano.")
-        esg_no = c2.toggle("Consenti titoli non ESG (art. 6, esclusioni)", False,
-                           help="Spento (consigliato): nessun titolo classificato non ESG entra in portafoglio.")
         names = {k: n for k, n in U.meta["name"].items() if U.meta.loc[k, "held"] and k != O.CASH_KEY}
-        default_lock = [k for k, n in names.items() if n.upper().startswith("B.T.P.")]
-        locked = st.multiselect("Posizioni da non toccare", list(names), default_lock, format_func=names.get,
-                                help="Di default i BTP: si tengono fino alla scadenza.")
-        st.toggle("Includi ETF esterni a PP (bassa volatilità, salute), verificati SFDR art. 8/9", key="iv_ext",
-                  help="Elenco in corrtool/external.py più eventuale candidati.yaml. Ogni candidato è ricontrollato su justETF (SFDR) e Yahoo (EUR, "
-                       "almeno due anni di storia): se non passa, è scartato.")
-        mine = X.user_candidates()
-        if mine:
-            with st.expander(f"Candidati aggiunti da te ({len(mine)})"):
-                for c in mine:
-                    c1_, c2_ = st.columns([5, 1], vertical_alignment="center")
-                    c1_.write(f"{c['name']} · {c['isin']} · {c.get('tema') or c.get('klass', '')}")
-                    if c2_.button("Rimuovi", key=f"rm_{c['isin']}"):
-                        X.remove_candidate(c["isin"])
-                        st.rerun()
-        for w_ in ext_why:
-            st.caption("Scartato: " + w_)
-        notes = [f"{n}: {m}" for n, m in zip(U.meta["name"], U.meta.get("nota", [])) if isinstance(m, str) and m]
-        if notes:
-            st.caption("Attenzione, " + "; ".join(notes) + ". Un fondo piccolo può chiudere o avere spread larghi.")
-        cands = {k: n for k, n in U.meta["name"].items() if not U.meta.loc[k, "held"]}
-        use = st.multiselect("Strumenti nuovi che il calcolo può proporre (ETF già in PP ma non in portafoglio e ETF esterni, tutti ESG-compatibili)",
-                             list(cands), [k for k in cands if U.meta.loc[k, "esg"] in (O.ESG_OK, O.ESG_NEUTRAL) and not U.meta.loc[k].get("nota")], format_func=cands.get)
-        with st.expander("Quanto è probabile ciascuno scenario (pesi nella funzione costo)"):
-            cols = st.columns(len(O.SCENARIOS))
-            for i, n in enumerate(O.SCENARIOS):
-                cols[i].slider(n, 0, 100, key=f"iv_p{i}", format="%d")
-            st.caption("I pesi si normalizzano a 100. Alzare «Bolla AI» fa pesare di più quel rischio nella ricerca dei pesi: è il modo per dire quanto ci credi.")
+        if "iv_locked" not in st.session_state:
+            sv = _isin_to_keys(U, _SAVED.get("locked_isin"))
+            st.session_state.iv_locked = sv if sv is not None else [k for k, n in names.items() if n.upper().startswith("B.T.P.")]
+        st.session_state.iv_locked = [k for k in st.session_state.iv_locked if k in names]
+        locked = st.multiselect("Posizioni da non vendere", list(names), key="iv_locked", format_func=names.get,
+                                help="Restano esattamente come sono: il calcolo non le vende né le aumenta. Di default i BTP (si tengono fino alla scadenza). "
+                                     "La scelta viene ricordata per le prossime volte.")
+        with st.expander("Opzioni avanzate: scenari, costi, tetti, ESG, strumenti nuovi"):
+            sw = st.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
+                           help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
+            c5, c6, c7 = st.columns(3)
+            mon = c5.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
+                            help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
+                                 "rifugio gratuito e ne accumulerebbe troppi.")
+            cap = c6.slider("Tetto per posizione", 5, 60, key="iv_cap", format="%d%%",
+                            help="Una posizione già sopra il tetto non viene costretta a scendere: può solo non crescere.")
+            cost = c7.slider("Attenzione ai costi e alla rotazione", 0, 100, key="iv_cost", format="%d%%",
+                             help="Quanto pesano nel calcolo il costo delle operazioni e il TER dei fondi: più è alto, meno si compra e si vende. "
+                                  "Con 0% il calcolo muove fino al 30% del patrimonio; a 100% di solito non cambia niente, perché ogni operazione "
+                                  "deve valere il suo costo.")
+            c9, c10 = st.columns(2)
+            c9.toggle("Il costo annuo (TER) non deve aumentare", key="iv_ter_cap",
+                      help=f"TER ponderato oggi: {m0['ter']:.2%}".replace(".", ",") + (" (manca il costo di: " + ", ".join(U.ter_missing) + ", conteggiato a 0)" if U.ter_missing else "") + ".")
+            tc = c10.number_input("Costo per euro negoziato (%)", 0.0, 2.0, key="iv_tc", step=0.05, format="%.2f",
+                                  help="Spread + commissioni per ogni acquisto o vendita (default 0,19%, il costo delle tue operazioni).")
+            if U.ter_missing:
+                st.caption("TER non noto per " + ", ".join(U.ter_missing) + ": aggiungilo in `costi.yaml` (ISIN: costo annuo %) per includerlo.")
+            st.button("↺ Torna al portafoglio attuale", on_click=_reset, args=(m0,))
+            c1, c2 = st.columns(2)
+            unk = c1.toggle("Consenti di aumentare i titoli non ancora valutati ESG", key="iv_unk",
+                            help="Titoli senza classificazione di sostenibilità in PP (oggi: azioni singole). Spento = non aumentano.")
+            esg_no = c2.toggle("Consenti titoli non ESG (art. 6, esclusioni)", key="iv_esg_no",
+                               help="Spento (consigliato): nessun titolo classificato non ESG entra in portafoglio.")
+            st.toggle("Includi ETF esterni a PP (bassa volatilità, salute), verificati SFDR art. 8/9", key="iv_ext",
+                      help="Elenco in corrtool/external.py più eventuale candidati.yaml. Ogni candidato è ricontrollato su justETF (SFDR) e Yahoo (EUR, "
+                           "almeno due anni di storia): se non passa, è scartato.")
+            mine = X.user_candidates()
+            if mine:
+                with st.expander(f"Candidati aggiunti da te ({len(mine)})"):
+                    for c in mine:
+                        c1_, c2_ = st.columns([5, 1], vertical_alignment="center")
+                        c1_.write(f"{c['name']} · {c['isin']} · {c.get('tema') or c.get('klass', '')}")
+                        if c2_.button("Rimuovi", key=f"rm_{c['isin']}"):
+                            X.remove_candidate(c["isin"])
+                            st.rerun()
+            for w_ in ext_why:
+                st.caption("Scartato: " + w_)
+            notes = [f"{n}: {m}" for n, m in zip(U.meta["name"], U.meta.get("nota", [])) if isinstance(m, str) and m]
+            if notes:
+                st.caption("Attenzione, " + "; ".join(notes) + ". Un fondo piccolo può chiudere o avere spread larghi.")
+            cands = {k: n for k, n in U.meta["name"].items() if not U.meta.loc[k, "held"]}
+            dflt = [k for k in cands if U.meta.loc[k, "esg"] in (O.ESG_OK, O.ESG_NEUTRAL) and not U.meta.loc[k].get("nota")]
+            if "iv_use" not in st.session_state:
+                sv = _isin_to_keys(U, _SAVED.get("use_isin"))
+                st.session_state.iv_use = sv if sv is not None else dflt
+            st.session_state.iv_use = [k for k in st.session_state.iv_use if k in cands]
+            use = st.multiselect("Strumenti nuovi che il calcolo può proporre (ETF già in PP ma non in portafoglio e ETF esterni, tutti ESG-compatibili)",
+                                 list(cands), key="iv_use", format_func=cands.get)
+            with st.expander("Quanto è probabile ciascuno scenario (pesi nella funzione costo)"):
+                cols = st.columns(len(O.SCENARIOS))
+                for i, n in enumerate(O.SCENARIOS):
+                    cols[i].slider(n, 0, 100, key=f"iv_p{i}", format="%d")
+                st.caption("I pesi si normalizzano a 100. Alzare «Bolla AI» fa pesare di più quel rischio nella ricerca dei pesi: è il modo per dire quanto ci credi.")
     probs = {n: st.session_state.get(f"iv_p{i}", 0) for i, n in enumerate(O.SCENARIOS)}
     e_t = m0["azioni"] + delta / 100
     nq_cap = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 1.1
     nq_floor = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 0.9
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
-                 monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, geo_rule=st.session_state.get('iv_geo', True), nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
+                 monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
                  scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
                   esg_no_cap=1.0 if esg_no else 0.0, esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
     R = O.optimize(U, P)
+    _save_settings(U)
 
     # ------------------------------------------------------------ risultato
     with C.box():

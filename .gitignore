@@ -22,3 +22,4 @@ dist/
 *.portfolio
 *.csv
 !tests/**/*.csv
+interventi.yaml
