@@ -1,7 +1,7 @@
 # CLAUDE.md – StockCorr
 
-Strumento per un investitore privato italiano che valuta nuovi titoli rispetto al proprio portafoglio.
-Interfaccia e testi in italiano.
+Strumento personale di Paolo (investitore privato italiano) per valutare nuovi titoli rispetto al suo
+portafoglio. Interfaccia e testi in italiano. Vincolo del portafoglio: ESG/SRI, fossil free.
 
 ## Criterio ESG (parte del progetto)
 Il portafoglio di riferimento segue un vincolo **ESG/SRI, fossil free**. Per questo i riferimenti di default sono
@@ -30,7 +30,7 @@ informativo (non entra nella sintesi del giudizio); non rimuoverlo né nasconder
   `perf_stats`/`aligned_window`/`rebased`/`capture` (performance a confronto, calo massimo, Sharpe vs XEON).
 - `corrtool/glossary.py`: spiegazione di OGNI indicatore (cosa misura, come si legge, attenzione) + letture dinamiche.
   Un nuovo indicatore in UI va aggiunto qui (`TERMS`) e collegato al pulsante «Come si legge» (`C.section(..., [chiavi])`).
-- `corrtool/quickview.py`: «Colpo d'occhio»: 6 verdetti su 5 livelli (−2..+2), tra cui «Sovrapposizione» (correlazione più alta con una singola posizione, `S.overlaps`; oltre `redundancy_threshold` = warning in `overlap_alert` e sintesi al massimo «Poco sensato»). La correlazione con il portafoglio intero pesa al massimo −1. Giudizio PER RUOLO: rischio, ribassi, rendimento per rischio e calo massimo di azioni/obbligazioni si confrontano con il riferimento della classe (ACWI / Euro Aggregate; `role_info` in `app.py`; per i candidati il ruolo è dedotto dalla correlazione), la sovrapposizione conta solo con posizioni di peso uguale o maggiore (`overlap_pool`). Se cambia la regola dei verdetti incrementare `VERDICT_VERSION` (cache dei colori) con soglie dichiarate in `rule`, più
+- `corrtool/quickview.py`: «Colpo d'occhio»: 6 verdetti su 5 livelli (−2..+2); la sintesi usa i 4 strutturali, rendimento per rischio e calo massimo sono solo contesto (`CONTEXT_LABELS`); periodo di default 3 anni, tra cui «Sovrapposizione» (correlazione più alta con una singola posizione, `S.overlaps`; oltre `redundancy_threshold` = warning in `overlap_alert` e sintesi al massimo «Poco sensato»). La correlazione con il portafoglio intero pesa al massimo −1. Giudizio PER RUOLO: rischio, ribassi, rendimento per rischio e calo massimo di azioni/obbligazioni si confrontano con il riferimento della classe (ACWI / Euro Aggregate; `role_info` in `app.py`; per i candidati il ruolo è dedotto dalla correlazione), la sovrapposizione conta solo con posizioni di peso uguale o maggiore (`overlap_pool`). Se cambia la regola dei verdetti incrementare `VERDICT_VERSION` (cache dei colori) con soglie dichiarate in `rule`, più
   `summarize()` (media → «Non ha senso» … «Ha molto senso»). Cambiare le soglie qui e aggiornare il test.
 - `corrtool/etfinfo.py`: scheda ETF da justETF (SFDR, TER, n. titoli, top 10, paesi, settori), cache in `cache/esg/`. TrackInsight non è usabile (SPA con protezione anti-bot).
 - `corrtool/esg.py`: profilo ESG. SFDR (art. 8/9) letto dalla pagina pubblica justETF con cache in `cache/esg/`; rating MSCI/Sustainalytics/Morningstar
@@ -38,13 +38,52 @@ informativo (non entra nella sintesi del giudizio); non rimuoverlo né nasconder
 - `corrtool/history.py`: ultimi 20 titoli valutati in `history.json` (mostrati come pulsanti sopra il campo ISIN di «Valuta un titolo»).
 - Leggibilità: testi grigi MUTED/FAINT in `ui/theme.py` hanno contrasto >= 4,5:1 anche sui box grigi; font minimo 12px (HTML) e 11px (grafici).
 - `ui/`: `theme.py` (palette, CSS, scala colori), `components.py` (KPI, tabelle HTML, barra IC, spiegazioni),
-  `charts.py` (Plotly). `app.py` ha tre pagine: Valuta un titolo (Panoramica, Correlazioni, Beta e rischio,
-  Confronto, Matrice), Portafoglio, Guida.
+  `charts.py` (Plotly). `app.py` ha le pagine: Valuta un titolo (Panoramica, Correlazioni, Beta e rischio,
+  Confronto, Matrice), Recap, Interventi, Il mio portafoglio, Guida.
 - Validazione a ritroso: in «Portafoglio» ogni posizione è un pulsante (`st.session_state.pos`) che apre `page_position()`:
   la posizione è valutata con le stesse schede di «Valuta un titolo» contro il portafoglio SENZA di lei
   (`S.portfolio_without`, pesi rinormalizzati). `SUBJ`/`subj()` in `app.py` forniscono la serie del soggetto.
 - Schede KPI cliccabili: `C.kpis` accetta una destinazione (`"ancora"` o `("scheda", "ancora")`), `C.section(..., anchor=)` crea
   l'ancora, `C.enable_links()` installa il gestore JS (cambia scheda e scorre). Periodo del giudizio condiviso: `st.session_state.vperiod`.
+- Pagina «Recap» (`ui/recap_page.py`, grafici in `ui/recap_charts.py`): portafoglio REALE da Portfolio Performance, non da config.
+  `corrtool/ppdata.py` legge l'XML (SOLO lettura; risolve i riferimenti XStream relativi, quote ×1e8, importi ×1e2): titoli, prezzi,
+  operazioni, movimenti di conto, tassonomie (Kind, Regioni, Rischio 1-7, Tipo di Titolo, Obbligazione); ricostruisce quote e valore
+  giorno per giorno (`total_series`: valore, versato netto, TWR). Il lato contanti di acquisti/vendite si ricava dalle operazioni
+  titoli (nell'XML è un `crossEntry` annidato). I saldi sono quelli di PP (somma dei movimenti, possono essere negativi se gli acquisti precedono i versamenti); niente versamenti impliciti
+  (provato: gonfiavano la liquidità di ~14,7k €). `corrtool/recap.py`: esposizioni nel tempo per classe/area/rischio/strumento/emittente (euro per etichetta,
+  somma = valore totale; la liquidità è un'etichetta a sé), rischio medio 1-7, `perf_summary` (TWR da quando il valore supera 5.000 €),
+  `yearly_table`, `concentration`, `project` (scenario, non previsione). Le tassonomie PP sono quelle ATTUALI applicate al passato.
+  «Tipo di emittente» (Governativi, Societarie, Banche, Utilities, Energia, Consumi, Azioni diversificate...) = settore dal nome
+  (`SECTOR_RULES`) poi classe dalla tassonomia Kind; «Gestore» = regole sul nome (`ISSUER_RULES`); estendibili in `recap.yaml`
+  (`tipi:` e `issuers:`, {parola: etichetta}). Conti col nome «perseo/pension/previdenz» (`PENSION_RE`) sono il Fondo pensione,
+  patrimonio a parte (saldo dei versamenti, senza rendimento: PP non ha i prezzi), mai liquidità. Perseo Sirio è un fondo pensione
+  integrativo bilanciato dinamico 70% azioni / 30% obbligazioni (`PENSION_MIX`, `fondo_pensione` in recap.yaml): l'interruttore «Scomponi il
+  fondo pensione» lo ripartisce nelle viste per classe e tipo di emittente. È italiano e gestore di se stesso (`PENS_AS`): in «Gestore»
+  è «Fondo Perseo Sirio», in «Area geografica» «Fondo pensione (Italia)» (domicilio, non dove investe). Test in `tests/test_recap.py` con un XML finto.
+- Pagina «Interventi» (`ui/optimize_page.py`, motore in `corrtool/optimize.py`): spunti algebrici per riequilibrare il portafoglio REALE (PP).
+  `build_universe` = posizioni in portafoglio (no fondo pensione) + liquidità + ETF/fondi di PP non detenuti con prezzi aggiornati (candidati; niente azioni singole),
+  ultime 156 settimane, covarianza resa semidefinita positiva; storie corte completate con la media dei titoli simili. `optimize(U, Params)`: prima un LP
+  (HiGHS) verifica che i vincoli ammettano soluzione e dà il punto di partenza (se no `_diagnose` dice quale vincolo blocca), poi SLSQP minimizza
+  (1−t)·varianza + t·sovrapposizione + penalità di scostamento dal portafoglio attuale. Vincoli: quota azionaria (anche la parte azionaria dei fondi misti), monetario,
+  tetto per posizione (una posizione già sopra non è costretta a scendere), rotazione massima Σ|Δw|, ESG (i «non ESG» non entrano; i «non valutati» non aumentano
+  salvo scelta), tetto al beta verso il Nasdaq-100 (proxy bolla AI), posizioni bloccate (default BTP), niente micro-operazioni (<0,5%). Nessun rendimento atteso.
+  Candidati esterni a PP in `corrtool/external.py` (lista verificata il 14/12/2026 + `candidati.yaml` opzionale): ammessi solo se justETF dice SFDR art. 8/9, quotati in EUR su Yahoo con >= 104 settimane;
+  fondi < 50 mln € segnalati e fuori dalla selezione di default. `etfinfo.parse` legge anche `srri` (KID). Scenari macro (`SCENARIOS`, `scenario_impacts`): 5 shock su 5 riferimenti (azioni mondiali SRI, Nasdaq-100 come eccesso sul mercato,
+  governativi euro 3-5a, oro, materie prime), beta multipli ridge sui rendimenti settimanali; ipotesi illustrative, effetto lineare.
+  Niente cursore rischio↔sovrapposizione: l'obiettivo fisso penalizza i doppioni (`Params.pair_threshold` = `redundancy_threshold`, `pair_weight`; `duplicates()` per le metriche, mostrate sotto la tabella delle operazioni). Minimo 2.000 € per operazione e per posizione (`min_eur`); `cash_drag` (2%) fa spendere prima la liquidità del monetario. Niente profili con nome: punto di partenza = portafoglio attuale (`_reset`), due selettori neutri: «Aggressività» (quota azionaria ±20 punti rispetto a oggi, corridoio ±2) ed
+  «Esposizione all'onda AI» (30-150% del beta verso il Nasdaq-100 di oggi, banda ±10%, `nq_floor`/`nq_cap`; disattivabile). Funzione costo = (1−σ)·[(1−t)·varianza + t·sovrapposizione]
+  + σ·media pesata del QUADRATO della perdita nei 5 scenari (`_shortfall`, `scen_probs` default `DEFAULT_PROBS`, i guadagni non contano) + penalità di scostamento; σ = «peso degli scenari» (default 50%).
+  Costi: `meta["ter"]` (justETF via `etfinfo`, override in `costi.yaml` {ISIN: % annuo}; liquidità, BTP e azioni singole = 0, NaN = ignoto, conta 0 e viene segnalato),
+  `metrics["ter"]` = TER ponderato; vincolo opzionale «il TER non deve aumentare» (`ter_cap`); nell'obiettivo `cost_weight`·(100·TER + 3·Σ|Δw|·trade_cost/0,1%) (slider «Attenzione ai costi», default 30% → 0,18);
+  costo in euro delle operazioni in `trades.attrs["costo_operazioni"]` (default 0,19% per euro negoziato = costo reale delle operazioni di Paolo). Evita scambi inutili (es. liquidità ↔ monetario).
+  Shock dell'oro prudenti (oro salito molto, nel campione segue le azioni): 0% bolla, +3% recessione, 0% stagflazione, +2% disinflazione, −5% crescita. `scenario_coherence` confronta gli shock con la storia (beta sul mercato, residuo a 6 mesi); i tassi risultano oltre la storia recente (stress voluti). Test di coerenza in `tests/test_optimize.py`.
+  Attenzione: i risultati (es. più oro) dipendono dagli shock ipotetici di `SCENARIOS`. ESG da tassonomia PP «Sustainability» (A/B ok, C no, Bond/ETC neutro). Test in `tests/test_optimize.py` (universo sintetico).
+- Portafoglio unico (PP): `corrtool/ppportfolio.py` legge da PP le posizioni (titoli con quote > 0, fondo pensione escluso, peso = valore/valore dei titoli, prezzi PP per ISIN, `asset_class` dal Kind)
+  e `load_config()` le mette in `cfg.portfolio` quando `portfolio_source` è "pp" (default se il file PP c'è e si legge; altrimenti "manuale" = config.yaml/portfolio.yaml). Si cambia in «Il mio portafoglio»
+  (`set_portfolio_source`). `config_signature()` include la data del file PP. Titoli PP senza ISIN sono esclusi con avviso. Valuta un titolo, Recap e Interventi usano quindi lo stesso portafoglio.
+- La pagina «Portafoglio» non c'è più: `portfolio_analysis(sections)` in `app.py` rende le sezioni posizioni/rischio/esg/matrice in fondo a «Recap» (cliccando una posizione si apre `page_position`, con «← Torna al Recap»)
+  e la sezione «Candidati da rivedere» (sovrapposizioni) in fondo a «Interventi». «Valuta un titolo» ha il riquadro «Usalo in Interventi» (`candidate_box`): aggiunge il titolo a `candidati.yaml`
+  (`external.add_candidate`) solo se `external.load` lo ammette (SFDR art. 8/9, EUR, >= 104 settimane); in Interventi c'è l'elenco «Candidati aggiunti da te» con «Rimuovi».
 - `corrtool/cli.py`: `python -m corrtool ISIN ...`
 - `app.py`: app Streamlit con `st.navigation(position="top")`: pagine Valuta un titolo (`/valuta`), Portafoglio, Il mio
   portafoglio (editor), Guida. Struttura top-down: `summary_block()` = giudizio (sintesi + 6 verdetti + `stability_strip`
@@ -70,6 +109,14 @@ informativo (non entra nella sintesi del giudizio); non rimuoverlo né nasconder
 - Performance a confronto: prezzi EUR corretti per i dividendi (yfinance `auto_adjust=True`) = al netto dei costi del fondo,
   prima di imposte. Serie sulle sole date comuni di titolo, portafoglio, ACWI, Euro Aggregate, XEON. XEON = liquidità
   per l'indice di Sharpe. Contributo al rischio: periodo comune, escluse le posizioni con meno di 104 settimane.
+
+- File di Portfolio Performance: l'app non lo scrive mai. Claude lo modifica SOLO su richiesta esplicita di Paolo (es. correggere tassonomie),
+  con questa procedura: PP chiuso (`pgrep -fl -i "portfolio performance"`); backup datato `portfolio2022.xml.bak-AAAAMMGG` nella stessa cartella;
+  modifiche di testo mirate, mai reserializzare l'XML (XStream usa riferimenti relativi `security[N]` con un numero di `../` pari alla
+  profondità: spostando un'assegnazione tra classificazioni di livello diverso va ricalcolato, copiando una voce già presente nella
+  classificazione di arrivo); verifica con `load_pp` su vecchio e nuovo file (XML valido, titoli, prezzi, operazioni, movimenti e serie del
+  valore identici, differenze solo nelle tassonomie volute) e `diff` limitato alle righe `<assignment>`; Paolo apre il file in PP per provarlo.
+  Il 14/12/2026 corrette così 10 assegnazioni (6 rischi, 1 classe, 3 tipi): vedi AUDIT_TASSONOMIE.md.
 
 ## Prima cosa da fare in una nuova sessione
 1. `pip install -r requirements.txt`, poi `pytest -q`.

@@ -64,7 +64,9 @@ def parse(html: str) -> dict:
         v = float(fs.group(1).replace(".", "").replace(",", "."))
         size_mln = v * 1000 if fs.group(2) == "mld" else v
     lc = re.search(r"Data di lancio\s+(\d{1,2} \w+ \d{4})", text)
+    rc = re.search(r'risk-class-indicator__active"[^>]*>\s*<span>(\d)</span>', html)
     return {
+        "srri": int(rc.group(1)) if rc else None,      # indicatore di rischio del KID (1-7)
         "patrimonio_mln": size_mln,
         "lancio": lc.group(1) if lc else None,
         "sfdr": sfdr,
@@ -94,7 +96,7 @@ def get(isin: str, refresh: bool = False, max_age_days: int = 30, fetch: bool = 
             cached = json.loads(p.read_text())
         except Exception:
             cached = None
-    fresh = cached and time.time() - cached.get("t", 0) < max_age_days * 86400 and "patrimonio_mln" in cached
+    fresh = cached and time.time() - cached.get("t", 0) < max_age_days * 86400 and "patrimonio_mln" in cached and "srri" in cached
     if not fetch or (fresh and not refresh):
         return cached or {}
     if time.time() - _FAILED.get(isin.upper(), 0) < 600 and not refresh:
@@ -102,7 +104,7 @@ def get(isin: str, refresh: bool = False, max_age_days: int = 30, fetch: bool = 
     try:
         r = (session or requests).get(url(isin), headers={"User-Agent": UA}, timeout=20)
         if r.status_code == 404:   # non è un ETF di justETF (azione, BTP...): lo si ricorda, niente richieste a ogni clic
-            data = {"patrimonio_mln": None, "sfdr": None, "top": [], "paesi": [], "settori": [], "t": time.time()}
+            data = {"patrimonio_mln": None, "srri": None, "sfdr": None, "top": [], "paesi": [], "settori": [], "t": time.time()}
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(data))
             return data

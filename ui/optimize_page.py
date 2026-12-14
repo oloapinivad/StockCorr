@@ -1,0 +1,281 @@
+"""Pagina «Interventi»: spunti algebrici per riequilibrare il portafoglio reale (vincoli scelti dall'utente, ESG sempre rispettato)."""
+from __future__ import annotations
+
+import math
+
+import plotly.graph_objects as go
+import streamlit as st
+
+from corrtool import external as X
+from corrtool import optimize as O
+from corrtool.config import config_signature
+from corrtool.ppdata import load_pp
+
+from . import components as C
+from . import recap_charts as RC
+from . import theme as T
+from .recap_page import eur, pct
+
+CLASS_COL = {"azioni": "#5b6ef5", "obbligazioni": "#e9a45c", "monetario": "#4f9d99", "altro": "#c9a227"}
+CLASS_LAB = {"azioni": "Azioni", "obbligazioni": "Obbligazioni", "monetario": "Liquidità e monetario", "altro": "Oro e materie prime"}
+ESG_LAB = {O.ESG_OK: "ESG ok", O.ESG_NO: "non ESG", O.ESG_NEUTRAL: "neutro (BTP, oro, liquidità)", O.ESG_UNK: "non valutato"}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Costruisco l'universo dei titoli...")
+def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, cand_stamp: float = 0.0) -> tuple[O.Universe, list[str]]:
+    ext, why = X.load() if use_external else ([], [])
+    return O.build_universe(load_pp(pp_file), external=ext), why
+
+
+def _reset(m0: dict) -> None:
+    """Torna al portafoglio attuale: stessa quota azionaria, stessa esposizione AI, il calcolo riduce solo sovrapposizione e rischio negli scenari."""
+    st.session_state.update(iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+                            iv_mon=(0, math.ceil(m0["monetario"] * 100)),
+                            **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
+
+
+def _pairs_table(U, w, title: str) -> None:
+    p = O.top_pairs(U, w, 5)
+    st.markdown(f"<div class='sec-s'><b>{title}</b></div>", unsafe_allow_html=True)
+    if p.empty:
+        st.caption("Nessuna coppia con peso rilevante.")
+        return
+    C.simple_table(["Coppia", "Correlazione"], [[f"{r.a} · {r.b}", f"{r.corr:+.2f}".replace("-", "−").replace(".", ",")] for r in p.itertuples()])
+
+
+def _compare_chart(before: dict, after: dict) -> go.Figure:
+    fig = go.Figure()
+    for k in O.KLASS:
+        fig.add_trace(go.Bar(y=["Oggi", "Dopo"], x=[before[k] * 100, after[k] * 100], name=CLASS_LAB[k], orientation="h",
+                             marker_color=CLASS_COL[k], hovertemplate="%{x:.1f}%<extra>" + CLASS_LAB[k] + "</extra>",
+                             text=[f"{before[k] * 100:.0f}%", f"{after[k] * 100:.0f}%"], textposition="inside"))
+    fig.update_layout(barmode="stack", height=190, margin=dict(l=10, r=10, t=40, b=10), separators=". ",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(range=[0, 100], ticksuffix="%", **RC.GRID),
+                      yaxis=dict(autorange="reversed"), **RC.BASE)
+    return fig
+
+
+def _weights_chart(tr) -> go.Figure:
+    t = tr[(tr["peso_oggi"] > 0.002) | (tr["peso_nuovo"] > 0.002)].sort_values("peso_nuovo")
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=t["name"], x=t["peso_oggi"] * 100, name="Oggi", orientation="h", marker_color="#c7ccd6",
+                         hovertemplate="%{x:.1f}%<extra>Oggi</extra>"))
+    fig.add_trace(go.Bar(y=t["name"], x=t["peso_nuovo"] * 100, name="Dopo", orientation="h", marker_color="#5b6ef5",
+                         hovertemplate="%{x:.1f}%<extra>Dopo</extra>"))
+    fig.update_layout(barmode="group", height=max(320, 26 * len(t) + 80), margin=dict(l=10, r=10, t=40, b=10), separators=". ",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(ticksuffix="%", **RC.GRID),
+                      yaxis=dict(automargin=True), **RC.BASE)
+    return fig
+
+
+def render(cfg) -> None:
+    C.page_title("Possibili interventi",
+                 "Spunti matematici per riequilibrare il portafoglio reale: scegli quanto essere azionario e quanto esposto all'onda AI, il calcolo "
+                 "cerca i pesi con meno sovrapposizione e che reggono meglio la media di cinque scenari macro. Il criterio ESG/SRI resta sempre un vincolo.")
+    if cfg.pp_file is None or not cfg.pp_file.exists():
+        st.info("Serve il file di Portfolio Performance: imposta `portfolio_performance_file` in config.yaml.", icon="ℹ️")
+        return
+    try:
+        U, ext_why = universe(str(cfg.pp_file), cfg.pp_file.stat().st_mtime, config_signature(), st.session_state.get("iv_ext", True), X.stamp())
+    except Exception as e:
+        st.error(f"Non riesco a costruire l'universo dei titoli: {e}")
+        return
+    m0 = O.metrics(U, U.w0)
+    st.markdown("<div class='insight warn'>Non è consulenza finanziaria: il calcolo usa solo correlazioni e volatilità degli ultimi tre anni, "
+                "ignora costi, tasse e rendimenti futuri. Sono idee da valutare, non ordini.</div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------ controlli
+    if "iv_delta" not in st.session_state:
+        _reset(m0)
+    nq0 = m0["beta_nq"]
+    with C.box():
+        C.section("1 · Che portafoglio vuoi?", ["interventi", "scenari"],
+                  "Il punto di partenza è il portafoglio attuale: con i cursori fermi il calcolo cambia il meno possibile e toglie solo sovrapposizione.")
+        c1, c2 = st.columns(2)
+        delta = c1.slider("Aggressività: quota azionaria rispetto a oggi", -20, 20, key="iv_delta", format="%+d punti",
+                          help=f"Azioni ↔ obbligazioni. Oggi le azioni sono il {m0['azioni']:.0%} (comprese quelle dei fondi misti); la quota dopo gli "
+                               "interventi resta entro ±2 punti dal valore scelto.")
+        c1.caption(f"Obiettivo: azioni {min(max(m0['azioni'] + delta / 100, 0), 1):.0%}, obbligazioni il resto (liquidità e oro seguono i loro tetti).")
+        ai = c2.slider("Esposizione all'onda AI rispetto a oggi", 30, 150, key="iv_ai", format="%d%%", disabled=st.session_state.get("iv_ai_free", False),
+                       help=f"Sensibilità al Nasdaq-100: oggi il portafoglio perderebbe circa {pct(abs(m0['stress_nq']))} se calasse del 30%. "
+                            "100% = come oggi; sopra, più esposto al boom (e alla bolla); sotto, più protetto.")
+        c2.toggle("Non vincolare l'esposizione AI", key="iv_ai_free", help="Lascia decidere al calcolo.")
+        free_ai = st.session_state.get("iv_ai_free", False)
+        c2.caption("Esposizione AI libera." if free_ai else
+                   f"Perdita se il Nasdaq-100 cala del 30%: tra {pct(0.3 * nq0 * ai / 100 * 0.9)} e {pct(0.3 * nq0 * ai / 100 * 1.1)} (oggi {pct(0.3 * nq0)}).")
+        c3, = st.columns(1)
+        sw = c3.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
+                       help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
+        c5, c6, c7 = st.columns(3)
+        mon = c5.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
+                        help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
+                             "rifugio gratuito e ne accumulerebbe troppi.")
+        cap = c6.slider("Tetto per posizione", 5, 60, key="iv_cap", format="%d%%",
+                        help="Una posizione già sopra il tetto non viene costretta a scendere: può solo non crescere.")
+        cost = c7.slider("Attenzione ai costi e alla rotazione", 0, 100, key="iv_cost", format="%d%%",
+                         help="Quanto pesano nel calcolo il costo delle operazioni e il TER dei fondi: più è alto, meno si compra e si vende. "
+                              "Con 0% il calcolo muove fino al 30% del patrimonio; a 100% di solito non cambia niente, perché ogni operazione "
+                              "deve valere il suo costo.")
+        c9, c10 = st.columns(2)
+        c9.toggle("Il costo annuo (TER) non deve aumentare", key="iv_ter_cap",
+                  help=f"TER ponderato oggi: {m0['ter']:.2%}".replace(".", ",") + (" (manca il costo di: " + ", ".join(U.ter_missing) + ", conteggiato a 0)" if U.ter_missing else "") + ".")
+        tc = c10.number_input("Costo per euro negoziato (%)", 0.0, 2.0, key="iv_tc", step=0.05, format="%.2f",
+                              help="Spread + commissioni per ogni acquisto o vendita (default 0,19%, il costo delle tue operazioni).")
+        if U.ter_missing:
+            st.caption("TER non noto per " + ", ".join(U.ter_missing) + ": aggiungilo in `costi.yaml` (ISIN: costo annuo %) per includerlo.")
+        st.button("↺ Torna al portafoglio attuale", on_click=_reset, args=(m0,))
+    with C.box():
+        C.section("2 · ESG, posizioni e scenari", ["ai_bubble"], "Il criterio ESG resta un vincolo: nessun titolo dubbio aumenta.")
+        c1, c2 = st.columns(2)
+        unk = c1.toggle("Consenti di aumentare i titoli non ancora valutati ESG", False,
+                        help="Titoli senza classificazione di sostenibilità in PP (oggi: azioni singole). Spento = non aumentano.")
+        esg_no = c2.toggle("Consenti titoli non ESG (art. 6, esclusioni)", False,
+                           help="Spento (consigliato): nessun titolo classificato non ESG entra in portafoglio.")
+        names = {k: n for k, n in U.meta["name"].items() if U.meta.loc[k, "held"] and k != O.CASH_KEY}
+        default_lock = [k for k, n in names.items() if n.upper().startswith("B.T.P.")]
+        locked = st.multiselect("Posizioni da non toccare", list(names), default_lock, format_func=names.get,
+                                help="Di default i BTP: si tengono fino alla scadenza.")
+        st.toggle("Includi ETF esterni a PP (bassa volatilità, salute), verificati SFDR art. 8/9", key="iv_ext",
+                  help="Elenco in corrtool/external.py più eventuale candidati.yaml. Ogni candidato è ricontrollato su justETF (SFDR) e Yahoo (EUR, "
+                       "almeno due anni di storia): se non passa, è scartato.")
+        mine = X.user_candidates()
+        if mine:
+            with st.expander(f"Candidati aggiunti da te ({len(mine)})"):
+                for c in mine:
+                    c1_, c2_ = st.columns([5, 1], vertical_alignment="center")
+                    c1_.write(f"{c['name']} · {c['isin']} · {c.get('tema') or c.get('klass', '')}")
+                    if c2_.button("Rimuovi", key=f"rm_{c['isin']}"):
+                        X.remove_candidate(c["isin"])
+                        st.rerun()
+        for w_ in ext_why:
+            st.caption("Scartato: " + w_)
+        notes = [f"{n}: {m}" for n, m in zip(U.meta["name"], U.meta.get("nota", [])) if isinstance(m, str) and m]
+        if notes:
+            st.caption("Attenzione, " + "; ".join(notes) + ". Un fondo piccolo può chiudere o avere spread larghi.")
+        cands = {k: n for k, n in U.meta["name"].items() if not U.meta.loc[k, "held"]}
+        use = st.multiselect("Strumenti nuovi che il calcolo può proporre (ETF già in PP ma non in portafoglio e ETF esterni, tutti ESG-compatibili)",
+                             list(cands), [k for k in cands if U.meta.loc[k, "esg"] in (O.ESG_OK, O.ESG_NEUTRAL) and not U.meta.loc[k].get("nota")], format_func=cands.get)
+        with st.expander("Quanto è probabile ciascuno scenario (pesi nella funzione costo)"):
+            cols = st.columns(len(O.SCENARIOS))
+            for i, n in enumerate(O.SCENARIOS):
+                cols[i].slider(n, 0, 100, key=f"iv_p{i}", format="%d")
+            st.caption("I pesi si normalizzano a 100. Alzare «Bolla AI» fa pesare di più quel rischio nella ricerca dei pesi: è il modo per dire quanto ci credi.")
+    probs = {n: st.session_state.get(f"iv_p{i}", 0) for i, n in enumerate(O.SCENARIOS)}
+    e_t = m0["azioni"] + delta / 100
+    nq_cap = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 1.1
+    nq_floor = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 0.9
+    P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
+                 monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
+                 scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
+                  esg_no_cap=1.0 if esg_no else 0.0, esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
+    R = O.optimize(U, P)
+
+    # ------------------------------------------------------------ risultato
+    with C.box():
+        C.section("3 · Cosa cambierebbe", ["overlap_port", "ai_bubble"], f"Calcolo su {U.meta['held'].sum() - 1} posizioni in portafoglio, "
+                  f"{(~U.meta['held']).sum()} candidati, {len(U.ret)} settimane.")
+        if not R.ok:
+            C.insight(R.message, warn=True)
+            return
+        b, a = R.before, R.after
+        imp = O.scenario_impacts(U, {"Oggi": U.w0, "Dopo": R.w})
+        sm = O.scenario_summary(imp, probs) if imp is not None else None
+        d = lambda k, f=pct: f(a[k] - b[k], 1, True) if f is pct else None
+        C.kpis([
+            ("Volatilità annua", pct(a["vol"]), f"oggi {pct(b['vol'])}", "Deviazione standard annualizzata dei rendimenti settimanali del portafoglio."),
+            ("Sovrapposizione", f"{a['overlap']:.2f}".replace("-", "−").replace(".", ","), f"oggi {b['overlap']:.2f}".replace("-", "−").replace(".", ","),
+             "Correlazione media tra le posizioni rischiose, pesata."),
+            ("Perdita con Nasdaq −30%", pct(a["stress_nq"]), f"oggi {pct(b['stress_nq'])}", "Beta verso il Nasdaq-100 × −30%."),
+            ("Calo massimo storico", pct(a["maxdd"]), f"oggi {pct(b['maxdd'])}", "Peggior calo dal massimo, con questi pesi, negli ultimi tre anni."),
+            ("Rischio medio 1-7", f"{a['srri']:.1f}".replace(".", ","), f"oggi {b['srri']:.1f}".replace(".", ","),
+             "Indicatore sintetico di rischio dei KID, pesato sulle posizioni rischiose."),
+            ("Costo annuo fondi (TER)", f"{a['ter']:.2%}".replace(".", ","), f"oggi {b['ter']:.2%}".replace(".", ","),
+             "Costo di gestione medio dei fondi, ponderato. Per i fondi senza TER noto conta 0."),
+            ("Costo delle operazioni", eur(R.trades.attrs.get("costo_operazioni", 0.0)), f"{tc:.2f}% per euro negoziato".replace(".", ","),
+             "Stima una tantum di spread e commissioni su tutto ciò che viene comprato o venduto."),
+        ] + ([("Scenario peggiore", pct(sm.loc["peggiore", "Dopo"], 1, True), f"oggi {pct(sm.loc['peggiore', 'Oggi'], 1, True)}",
+               "Il peggiore dei cinque scenari macro (sezione 6)."),
+              ("Scenario medio", pct(sm.loc["media", "Dopo"], 1, True), f"oggi {pct(sm.loc['media', 'Oggi'], 1, True)}",
+               "Media dei cinque scenari con le probabilità scelte.")] if imp is not None else []))
+        st.plotly_chart(_compare_chart(b, a), width="stretch", config={"displayModeBar": False})
+        if a["vol"] > b["vol"] + 0.002 and (a["azioni"] - b["azioni"]) > 0.01:
+            C.insight(f"Con più azioni la volatilità sale da {pct(b['vol'])} a {pct(a['vol'])}: è il prezzo del profilo scelto.")
+        if a["esg_unk"] > b["esg_unk"] + 0.005:
+            C.insight("Aumentano i titoli non ancora valutati ESG: controlla la loro scheda prima di agire.", warn=True)
+        if U.filled:
+            C.insight("Storia corta, rendimenti completati con la media di titoli simili: " + ", ".join(U.filled) + ".")
+
+    with C.box():
+        C.section("4 · Operazioni suggerite", sub=f"Patrimonio considerato: {eur(U.total)} (titoli e liquidità; fondo pensione escluso).")
+        tr = R.trades.copy()
+        mv = tr[tr["var_euro"].abs() >= 0.005 * U.total].sort_values("var_euro")
+        if mv.empty:
+            st.caption("Nessuna operazione: i vincoli lasciano il portafoglio com'è.")
+        else:
+            rows = []
+            for r in mv.itertuples():
+                what = "Liquidità" if r.Index == O.CASH_KEY else r.name
+                verb = "Vendi" if r.var_euro < 0 else "Compra"
+                if r.Index == O.CASH_KEY:
+                    verb = "Libera" if r.var_euro < 0 else "Accantona"
+                rows.append([f"{verb} · {what}" + (" (nuovo)" if r.tipo == "candidato" else ""), eur(abs(r.var_euro)),
+                             f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), ESG_LAB.get(r.esg, r.esg)])
+            C.simple_table(["Operazione", "Importo", "Peso", "ESG"], rows)
+            st.caption(f"Rotazione totale: {(R.w - U.w0).abs().sum() / 2:.1%} del patrimonio spostato, ≈ {eur((R.w - U.w0).abs().sum() / 2 * U.total)}.".replace(".", ",", 1))
+            sav = (b["ter"] - a["ter"]) * U.total
+            st.caption(f"Costo delle operazioni stimato: {eur(tr.attrs.get('costo_operazioni', 0.0))}; costo annuo dei fondi (TER) "
+                       + (f"in calo di {eur(sav)} l'anno." if sav > 0.5 else f"in aumento di {eur(-sav)} l'anno." if sav < -0.5 else "invariato."))
+        d0, d1 = O.duplicates(U, U.w0, cfg.redundancy_threshold), O.duplicates(U, R.w, cfg.redundancy_threshold)
+        if len(d0) or len(d1):
+            st.caption(f"Doppioni (correlazione ≥ {cfg.redundancy_threshold:.2f}, come in «Candidati da rivedere»): oggi {len(d0)} coppie "
+                       f"({pct(d0['quota'].sum() if len(d0) else 0.0)} del patrimonio da rivedere), dopo {len(d1)} ({pct(d1['quota'].sum() if len(d1) else 0.0)})."
+                       + (" Restano: " + "; ".join(f"{r.a} / {r.b} ({r.corr:.2f})" for r in d1.itertuples()) if len(d1) else ""))
+        st.caption("Ogni operazione e ogni posizione detenuta ha un minimo di 2 000 €: sotto, l'operazione non si fa e la posizione si chiude "
+                   "(oppure resta com'è). La liquidità non ha minimo.")
+        st.plotly_chart(_weights_chart(tr), width="stretch", config={"displayModeBar": False})
+
+    with C.box():
+        C.section("5 · Sovrapposizione: le coppie più simili", ["overlap_port"],
+                  "Posizioni che si muovono quasi insieme fanno lo stesso mestiere: sono i candidati naturali da accorpare.")
+        c1, c2 = st.columns(2)
+        with c1:
+            _pairs_table(U, U.w0, "Oggi")
+        with c2:
+            _pairs_table(U, R.w, "Dopo gli interventi")
+        st.caption("Correlazioni settimanali degli ultimi tre anni, tra posizioni con almeno il 2% del patrimonio.")
+
+    with C.box():
+        C.section("6 · Scenari macro", ["scenari"], "Come reggerebbero il portafoglio di oggi e quello dopo gli interventi a cinque mondi possibili.")
+        if imp is None:
+            st.caption("Mancano alcuni strumenti di riferimento (azioni mondiali, Nasdaq-100, governativi euro, oro, materie prime): scenari non disponibili.")
+        else:
+            fig = go.Figure()
+            fig.add_trace(go.Bar(y=imp.index, x=imp["Oggi"] * 100, name="Oggi", orientation="h", marker_color="#c7ccd6",
+                                 hovertemplate="%{x:+.1f}%<extra>Oggi</extra>"))
+            fig.add_trace(go.Bar(y=imp.index, x=imp["Dopo"] * 100, name="Dopo", orientation="h", marker_color="#5b6ef5",
+                                 hovertemplate="%{x:+.1f}%<extra>Dopo</extra>"))
+            fig.update_layout(barmode="group", height=330, margin=dict(l=10, r=10, t=40, b=10), separators=". ",
+                              legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(ticksuffix="%", **RC.GRID),
+                              yaxis=dict(autorange="reversed", automargin=True), **RC.BASE)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            C.simple_table(["Scenario", "Che cosa succede", "Oggi", "Dopo"],
+                           [[n, O.SCENARIOS[n][0], pct(imp.loc[n, "Oggi"], 1, True), pct(imp.loc[n, "Dopo"], 1, True)] for n in imp.index])
+            worst0, worst1 = imp["Oggi"].min(), imp["Dopo"].min()
+            C.insight(f"Scenario peggiore: {pct(worst0, 1, True)} oggi, {pct(worst1, 1, True)} dopo gli interventi. "
+                      f"Media pesata: {pct(sm.loc['media', 'Oggi'], 1, True)} oggi, {pct(sm.loc['media', 'Dopo'], 1, True)} dopo.", warn=worst1 < worst0 - 0.002)
+            coh = O.scenario_coherence(U)
+            if coh is not None:
+                with st.expander("Gli shock sono coerenti con la storia?"):
+                    lab_ = {"nq": "Nasdaq-100", "rates": "Governativi euro 3-5a", "gold": "Oro", "comm": "Materie prime"}
+                    C.simple_table(["Scenario", "Riferimento", "Ipotesi", "Atteso dal mercato", "Giudizio"],
+                                   [[r.scenario, lab_[r.fattore], pct(r.ipotesi, 0, True), pct(r.atteso, 1, True),
+                                     "oltre la storia recente" if r.oltre else "in linea"] for r in coh.itertuples()])
+                    st.caption("«Atteso» = beta storico del riferimento sul mercato (3 anni) × shock del mercato nello scenario; «oltre» = lo scarto supera "
+                               "2 deviazioni standard su sei mesi. Per i tassi gli shock sono stress ben oltre il periodo recente (nel campione non c'è il 2022). "
+                               "Per l'oro, nel campione ha seguito le azioni (beta positivo): l'idea di rifugio non è dimostrata, per questo gli shock sono prudenti.")
+            with st.expander("Ipotesi degli shock (rendimento di ciascun riferimento)"):
+                lab = {"mkt": "Azioni mondiali", "nq": "Nasdaq-100", "rates": "Governativi euro 3-5a", "gold": "Oro", "comm": "Materie prime"}
+                C.simple_table(["Scenario"] + list(lab.values()),
+                               [[n] + [pct(O.SCENARIOS[n][1][f], 0, True) for f in lab] for n in O.SCENARIOS])
+                st.caption("Ipotesi illustrative modificabili in `corrtool/optimize.py` (SCENARIOS). L'effetto su ogni posizione è lineare: "
+                           "beta stimato su tre anni verso questi cinque fattori. È un ordine di grandezza, non una previsione.")

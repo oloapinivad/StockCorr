@@ -222,6 +222,83 @@ TERMS: dict[str, Term] = {
         "Contano anche costi, tasse, orizzonte e scopo del titolo. Con poche settimane di storia la correlazione "
         "è incerta.",
     ),
+    "twr": Term(
+        "Rendimento ponderato nel tempo (TWR)",
+        "Rendimento del portafoglio senza l'effetto di quando hai versato o prelevato.",
+        "Concatena i rendimenti giornalieri del portafoglio (titoli + liquidità) togliendo i versamenti e i prelievi. "
+        "Risponde a «come hanno lavorato gli investimenti», non a «quanto ho guadagnato in euro».",
+        "L'indice parte da 100. Il valore annuo (CAGR) si confronta con i riferimenti. Utile in euro e rendimento possono "
+        "divergere molto se i versamenti sono stati grandi e recenti.",
+        "La liquidità conta con rendimento zero (gli interessi del conto non sono sempre registrati in Portfolio Performance), "
+        "quindi un'alta liquidità abbassa il rendimento. Prezzi e transazioni sono quelli del file: se mancano, il dato è sbagliato.",
+    ),
+    "versato": Term(
+        "Versato netto e utile",
+        "Quanto hai messo dentro (versamenti meno prelievi) e quanto vale oggi.",
+        "Versato = depositi meno prelievi dal conto. Utile = valore attuale − versato: comprende plusvalenze, cedole e dividendi, "
+        "al netto delle imposte registrate.",
+        "Se la linea del valore sta sopra quella del versato, il portafoglio ha guadagnato. La distanza è l'utile in euro.",
+        "Si basa sui movimenti registrati in Portfolio Performance: se un versamento manca o ha la data sbagliata, versato e liquidità ne risentono.",
+    ),
+    "srri": Term(
+        "Rischio 1-7 (SRI/SRRI)",
+        "Indicatore sintetico di rischio dei fondi, da 1 (basso) a 7 (alto).",
+        "È la classe di rischio della scheda KIID/KID di ogni fondo, che Portfolio Performance conserva nella tassonomia «Rischio». "
+        "Il rischio medio del portafoglio è la media pesata sul valore delle posizioni investite (la liquidità è esclusa).",
+        "Sotto 3: prudente. 3-4: moderato. Oltre 5: azionario aggressivo. Serve a vedere la direzione nel tempo, non il livello assoluto.",
+        "È una classificazione ex ante basata sulla volatilità storica del fondo, non una previsione. Si applica alla classe attuale "
+        "di ogni titolo anche nel passato.",
+    ),
+    "neff": Term(
+        "Concentrazione e numero effettivo di posizioni",
+        "Quanto il portafoglio dipende da poche posizioni.",
+        "Peso della prima posizione e delle prime cinque, e numero effettivo di posizioni = 1 / somma dei quadrati dei pesi: "
+        "è il numero di posizioni di uguale peso che darebbero la stessa concentrazione.",
+        "Se il numero effettivo è molto più basso di quello reale, poche posizioni pesano troppo. Nessuna soglia giusta: dipende dallo scopo.",
+        "Più ETF globali che si sovrappongono sembrano diversificazione ma contengono gli stessi titoli: guarda anche le correlazioni.",
+    ),
+    "scenario": Term(
+        "Scenario di proiezione",
+        "Quanto potrebbe valere il portafoglio se versi e rendi come ipotizzato.",
+        "Aritmetica semplice: valore attuale, versamento mensile costante e rendimento annuo costante a tua scelta, con una fascia ±2 punti.",
+        "Serve a capire quanto pesano i versamenti rispetto al rendimento. Con orizzonti brevi contano soprattutto i versamenti.",
+        "Non è una previsione: i rendimenti reali non sono costanti e le tasse non sono considerate. Non è una raccomandazione.",
+    ),
+    "overlap_port": Term(
+        "Sovrapposizione del portafoglio",
+        "Quanto le tue posizioni si muovono insieme: correlazione media tra le coppie, pesata per quanto pesano.",
+        "Media delle correlazioni settimanali (ultimi 3 anni) tra tutte le coppie di posizioni rischiose, ciascuna pesata per il prodotto dei pesi. "
+        "La liquidità è esclusa.",
+        "Più è bassa, più le posizioni si compensano. Sopra 0,5 molte posizioni fanno lo stesso mestiere; vicino a 0 o negativa il portafoglio è ben diversificato.",
+        "Misura il passato: in una crisi le correlazioni tendono a salire. Due ETF diversi possono contenere gli stessi titoli: qui lo si vede dai rendimenti.",
+    ),
+    "ai_bubble": Term(
+        "Sensibilità alla bolla AI",
+        "Quanto perderebbe il portafoglio se il Nasdaq-100 (proxy dell'onda AI) calasse del 30%.",
+        "Beta settimanale di ogni posizione verso il Nasdaq-100 (ultimi 3 anni), sommato con i pesi. La perdita è beta × (−30%).",
+        "Un beta di 0,2 significa −6% sul portafoglio se il Nasdaq-100 cala del 30%. Il tetto che imposti limita questa sensibilità.",
+        "È uno stress ipotetico, lineare e basato sul passato: non è una previsione e non cattura l'effetto contagio (vendite forzate, correlazioni che salgono).",
+    ),
+    "scenari": Term(
+        "Scenari macro",
+        "Cosa farebbe il portafoglio in cinque mondi ipotetici: bolla AI, recessione, stagflazione, disinflazione, crescita.",
+        "Ogni scenario è un insieme di shock su cinque riferimenti (azioni mondiali, Nasdaq-100, governativi euro, oro, materie prime). "
+        "L'effetto su ogni posizione si stima con i beta storici verso questi riferimenti e si somma con i pesi.",
+        "Guarda lo scenario peggiore e se gli interventi lo peggiorano: un portafoglio più «efficiente» in condizioni normali può reggere peggio un mondo specifico.",
+        "Shock scelti da me come ordini di grandezza, non previsioni. Relazioni lineari e stabili nel tempo (non lo sono: in crisi le correlazioni cambiano).",
+    ),
+    "interventi": Term(
+        "Possibili interventi",
+        "Pesi che minimizzano una funzione costo (rischio, sovrapposizione, perdita media nei cinque scenari) dentro i vincoli scelti.",
+        "Ottimizzazione sui dati storici: costo = (1−w)·[rischio e sovrapposizione] + w·[media pesata del quadrato della perdita nei cinque scenari macro] "
+        "+ penalità per allontanarsi dal portafoglio attuale. Niente doppioni: due posizioni con correlazione ≥ soglia di ridondanza (come in «Candidati da rivedere») sono penalizzate, così ne resta una sola. Vincoli: quota azionaria, esposizione all'onda AI, liquidità, tetto per posizione, rotazione, ESG. "
+        "Con i cursori fermi sul portafoglio attuale il risultato cambia il meno possibile. Niente rendimenti attesi.",
+        "Il selettore di aggressività sposta azioni contro obbligazioni; quello AI misura quanto il portafoglio soffrirebbe di un crollo del Nasdaq-100. "
+        "Il risultato è uno spunto matematico da discutere, non un ordine.",
+        "Non è consulenza finanziaria. Usa correlazioni passate (instabili) e shock ipotetici, ignora costi, tasse e liquidità degli strumenti, e tende a "
+        "concentrarsi sui titoli che nel passato recente sono andati meglio per rischio: tieni la rotazione bassa.",
+    ),
+
 }
 
 

@@ -4,6 +4,11 @@ portfolio.yaml
 isin_map.yaml
 esg.yaml
 history.json
+candidati.yaml
+costi.yaml
+nomi.yaml
+recap.yaml
+AUDIT_TASSONOMIE.md
 cache/
 # tecnici
 __pycache__/

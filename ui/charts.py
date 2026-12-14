@@ -1,6 +1,8 @@
 """Grafici Plotly in stile pulito: sfondo trasparente (la scheda è bianca), griglia leggera."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -29,17 +31,21 @@ def heatmap(prices: dict[str, pd.Series], alpha: float, since=None, groups: dict
             if j > i or np.isnan(v):
                 z[i, j], text[i, j] = np.nan, ""
             elif p >= alpha:
-                text[i, j], z[i, j] = f"<i>{v:.2f}</i>", 0.0   # non significativa: neutra
+                text[i, j], z[i, j] = (f"<i>{v:.2f}</i>" if len(keys) <= 12 else f"<i>{v:.2f}</i>".replace("0.", ".")), 0.0   # non significativa: neutra
             else:
-                text[i, j] = f"{v:.2f}"
+                text[i, j] = f"{v:.2f}" if len(keys) <= 12 else f"{v:.2f}".replace("0.", ".").replace("1.00", "1")
     fig = go.Figure(go.Heatmap(z=z, x=keys, y=keys, zmin=-1, zmax=1, colorscale=T.SCALE, text=text,
-                               texttemplate="%{text}", textfont=dict(size=11), xgap=2, ygap=2,
+                               texttemplate="%{text}", textfont=dict(size=11 if len(keys) <= 12 else 10), xgap=2, ygap=2,
                                colorbar=dict(thickness=10, len=0.6, outlinewidth=0, tickfont=dict(size=11)),
                                hovertemplate="%{y} / %{x}: %{text}<extra></extra>"))
     if groups:
         gl = [groups.get(k, "Altro") for k in keys]
-        ticks = [f"<span style='color:{T.GROUP_COL.get(g, T.INK)}'>{k}</span>" for k, g in zip(keys, gl)]
-        fig.update_xaxes(tickmode="array", tickvals=keys, ticktext=ticks)
+        many = len(keys) > 12          # molte posizioni: sull'asse x solo il numero, a sinistra «n · nome» (le etichette lunghe schiacciavano la griglia)
+        lab = lambda k: (re.sub(r"\s*\(\d+[.,]?\d*%\)$", "", k)[:22].rstrip() + ("…" if len(re.sub(r"\s*\(\d+[.,]?\d*%\)$", "", k)) > 22 else "")) if many else k
+        ticks = [f"<span style='color:{T.GROUP_COL.get(g, T.INK)}'>{f'{n_ + 1} · ' if many else ''}{lab(k)}</span>"
+                 for n_, (k, g) in enumerate(zip(keys, gl))]
+        xt = [f"<span style='color:{T.GROUP_COL.get(g, T.INK)}'>{n_ + 1}</span>" for n_, g in enumerate(gl)] if many else ticks
+        fig.update_xaxes(tickmode="array", tickvals=keys, ticktext=xt)
         fig.update_yaxes(tickmode="array", tickvals=keys, ticktext=ticks)
         for i in range(1, len(keys)):
             if gl[i] != gl[i - 1]:
@@ -50,7 +56,7 @@ def heatmap(prices: dict[str, pd.Series], alpha: float, since=None, groups: dict
         for n_, g in enumerate(dict.fromkeys(gl)):
             fig.add_annotation(xref="paper", yref="paper", x=0.86, y=0.97 - 0.045 * n_, xanchor="right",
                                showarrow=False, text=f"<b>● {g}</b>", font=dict(color=T.GROUP_COL.get(g, T.INK), size=12))
-    fig.update_xaxes(tickangle=-90, automargin=True, tickfont=dict(size=12))
+    fig.update_xaxes(tickangle=0 if (groups and len(keys) > 12) else -90, automargin=True, tickfont=dict(size=12), side="top" if (groups and len(keys) > 12) else "bottom")
     fig.update_yaxes(autorange="reversed", automargin=True, tickfont=dict(size=12))
     fig.update_layout(height=max(560, 30 * len(keys) + 220), margin=dict(l=10, r=10, t=10, b=10), **BASE)
     return fig

@@ -49,6 +49,8 @@ class Config:
     redundancy_threshold: float = 0.8
     require_spearman: bool = False
     cash: Instrument | None = None   # liquidità di riferimento (indice di Sharpe): non è un riferimento di correlazione
+    portfolio_source: str = "manuale"          # "pp" = posizioni e pesi letti da Portfolio Performance, "manuale" = config.yaml / portfolio.yaml
+    portfolio_warnings: list[str] = field(default_factory=list)
 
 
 def config_source(path: Path | None = None) -> Path:
@@ -62,9 +64,23 @@ def is_example(path: Path | None = None) -> bool:
     return config_source(path) == EXAMPLE_PATH and not PORTFOLIO_PATH.exists()
 
 
+def _pp_stamp() -> tuple:
+    """Data di modifica del file di Portfolio Performance: se cambia, il portafoglio letto da lì va ricalcolato."""
+    try:
+        for f in (PORTFOLIO_PATH, CONFIG_PATH, EXAMPLE_PATH):
+            if f.exists():
+                raw = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+                if raw.get("portfolio_performance_file"):
+                    q = Path(raw["portfolio_performance_file"]).expanduser()
+                    return ("pp", q.stat().st_mtime_ns if q.exists() else 0)
+    except Exception:
+        pass
+    return ("pp", 0)
+
+
 def config_signature() -> tuple:
     """Impronta dei file di configurazione: cambia quando l'utente li modifica (serve a invalidare le cache)."""
-    return tuple((f.name, f.stat().st_mtime_ns) if f.exists() else (f.name, 0)
+    return _pp_stamp() + tuple((f.name, f.stat().st_mtime_ns) if f.exists() else (f.name, 0)
                  for f in (CONFIG_PATH, PORTFOLIO_PATH, ISIN_MAP_PATH, EXAMPLE_PATH))
 
 
@@ -76,8 +92,20 @@ def load_config(path: Path | None = None) -> Config:
         raw["portfolio"] = pf.get("portfolio", [])
         if "portfolio_performance_file" in pf:
             raw["portfolio_performance_file"] = pf["portfolio_performance_file"]
+        if "portfolio_source" in pf:
+            raw["portfolio_source"] = pf["portfolio_source"]
     a = raw.get("analysis", {})
     pp = raw.get("portfolio_performance_file")
+    # fonte del portafoglio: di default Portfolio Performance (se il file c'è e si legge), altrimenti quello scritto a mano
+    wanted = str(raw.get("portfolio_source") or "pp").lower()
+    source, pp_warns = "manuale", []
+    if path is None and wanted == "pp" and pp:
+        from .ppportfolio import positions_from_pp
+        rows, pp_warns = positions_from_pp(pp)
+        if rows:
+            raw["portfolio"], source = rows, "pp"
+        elif pp_warns:
+            pp_warns = ["Uso il portafoglio manuale. " + w for w in pp_warns]
     refs = [Instrument(key=r["key"], name=r["name"], isin=r.get("isin"), ticker=r.get("ticker"),
                        asset_class=r.get("asset_class", "altro"))
             for r in raw["references"]]
@@ -110,6 +138,8 @@ def load_config(path: Path | None = None) -> Config:
         redundancy_threshold=float(a.get("redundancy_threshold", 0.8)),
         require_spearman=bool(a.get("require_spearman", False)),
         cash=cash,
+        portfolio_source=source,
+        portfolio_warnings=pp_warns,
     )
 
 
@@ -126,15 +156,28 @@ def save_isin_choice(isin: str, ticker: str) -> None:
     ISIN_MAP_PATH.write_text(yaml.safe_dump(dict(sorted(data.items())), allow_unicode=True), encoding="utf-8")
 
 
-def save_portfolio(positions: list[dict], pp_file: str | None = None, path: Path | None = None) -> None:
+def save_portfolio(positions: list[dict], pp_file: str | None = None, path: Path | None = None, source: str | None = None) -> None:
     """Salva il portafoglio in portfolio.yaml (config.yaml non viene toccato: restano i suoi commenti)."""
     out: dict = {"portfolio": positions}
     if pp_file:
         out["portfolio_performance_file"] = pp_file
+    if source:
+        out["portfolio_source"] = source
     target = Path(path) if path else PORTFOLIO_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# Portafoglio salvato dall'app StockCorr (ha la precedenza su config.yaml)\n"
                       + yaml.safe_dump(out, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def set_portfolio_source(source: str, path: Path | None = None) -> None:
+    """Sceglie la fonte del portafoglio ("pp" o "manuale") in portfolio.yaml, senza toccare le posizioni già salvate."""
+    target = Path(path) if path else PORTFOLIO_PATH
+    cur = (yaml.safe_load(target.read_text(encoding="utf-8")) or {}) if target.exists() else {}
+    cur["portfolio_source"] = source
+    cur.setdefault("portfolio", [])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Portafoglio salvato dall'app StockCorr (ha la precedenza su config.yaml)\n"
+                      + yaml.safe_dump(cur, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def portfolio_rows(cfg: Config) -> list[dict]:

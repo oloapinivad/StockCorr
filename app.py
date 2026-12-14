@@ -14,8 +14,9 @@ from corrtool import history
 from corrtool import size as Z
 from corrtool import glossary as G
 from corrtool import stats as S
-from corrtool.config import (config_signature, is_example, load_config, portfolio_rows, save_isin_choice,
+from corrtool.config import (config_signature, is_example, load_config, portfolio_rows, save_isin_choice, set_portfolio_source,
                              save_portfolio, validate_portfolio, PORTFOLIO_PATH)
+from corrtool import external as X
 from corrtool.evaluate import CASH_KEY, PORT_KEY, evaluate, load_portfolio, load_reference_prices
 from corrtool.prices import yahoo_info, yahoo_prices
 from corrtool.quickview import quick_view, summarize
@@ -24,6 +25,7 @@ from corrtool.resolve import is_isin, pick_best, resolve
 from ui import charts
 from ui import components as C
 from ui import theme as T
+from ui import optimize_page, recap_page
 
 st.set_page_config(page_title="StockCorr", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 T.inject()
@@ -134,7 +136,7 @@ with st.sidebar:
 
 PERIODS = {"1 anno": 1, "3 anni": 3, "5 anni": 5, "Massimo": None}
 DEFAULT_PERIOD = "3 anni"   # periodo di partenza di confronto e giudizio
-VERDICT_VERSION = 6         # da incrementare se cambia la regola dei verdetti: invalida la cache dei colori
+VERDICT_VERSION = 7         # da incrementare se cambia la regola dei verdetti: invalida la cache dei colori
 
 
 CASH = "Liquidità"   # nome della serie di liquidità nei grafici di performance (da cfg.cash, di default XEON)
@@ -464,6 +466,32 @@ def tab_matrix(reports, refs, port, holdings):
                    "(almeno 52 settimane).")
 
 
+def candidate_box(rep, isin: str | None) -> None:
+    """Pulsante «Aggiungi ai candidati di Interventi»: il titolo entra nel calcolo dei pesi solo se supera i controlli ESG e di storia."""
+    with C.box():
+        C.section("Usalo in «Interventi»", None, "Lo aggiunge ai candidati del calcolo dei pesi. Passa solo se SFDR art. 8/9 su justETF, "
+                                                    "quotato in EUR e con almeno due anni di storia: il criterio ESG non si allenta.")
+        if not isin:
+            st.caption("Serve l'ISIN per controllare la sostenibilità: indicalo nella scheda «Profilo ESG» o cerca per ISIN.")
+            return
+        known = {c["isin"].upper() for c in X.user_candidates()} | {d["isin"].upper() for d in X.BUILTIN}
+        if isin.upper() in known:
+            st.success("Già tra i candidati di Interventi.")
+            return
+        c1, c2, c3 = st.columns([1.2, 2, 1.4], vertical_alignment="bottom")
+        klass = c1.selectbox("Classe", ["azioni", "obbligazioni", "altro"], key=f"ck_{rep.ticker}")
+        tema = c2.text_input("Tema (facoltativo)", key=f"ct_{rep.ticker}", placeholder="es. Salute, Bassa volatilità")
+        if c3.button("Aggiungi ai candidati", key=f"ca_{rep.ticker}", type="primary"):
+            d = {"isin": isin.upper(), "ticker": rep.ticker, "name": rep.name or rep.ticker, "klass": klass, "tema": tema.strip()}
+            with st.spinner("Controllo SFDR su justETF e storia dei prezzi..."):
+                ok, why = X.load([d])
+            if ok:
+                X.add_candidate(d)
+                st.success("Aggiunto. Lo trovi in «Interventi», tra gli strumenti nuovi che il calcolo può proporre.")
+            else:
+                st.error("Non passa i controlli: " + "; ".join(why))
+
+
 def page_evaluate():
     refs, labels, port, holdings, warns = base_data(st.session_state.refresh)
     C.page_title("Valuta un titolo",
@@ -515,7 +543,7 @@ def page_evaluate():
                 if st.button("Valuta a ritroso →", key=f"held_{held.name}"):
                     st.session_state.pos = held.name
                     st.session_state.scroll_top = True
-                    st.switch_page(PAGES["portfolio"])
+                    st.switch_page(PAGES["recap"])
                 continue
             try:
                 s, info = candidate_prices(chosen)
@@ -535,6 +563,8 @@ def page_evaluate():
         return
 
     Js = {rep.ticker: summary_block(rep, refs, port, holdings, False, isins.get(rep.ticker)) for rep in reports}
+    for rep in reports:
+        candidate_box(rep, isins.get(rep.ticker))
     names = ["Grafici", "Correlazioni", "Beta e rischio", "Profilo ESG"] + (["Confronto"] if len(reports) > 1 else []) + ["Matrice"]
     tabs = dict(zip(names, st.tabs(names)))
     with tabs["Grafici"]:
@@ -687,7 +717,7 @@ def page_position(name: str):
     if name not in holdings:
         st.session_state.pop("pos", None)
         st.rerun()
-    if st.button("← Torna al portafoglio", key="pos_back"):
+    if st.button("← Torna al Recap", key="pos_back"):
         st.session_state.pop("pos", None)
         st.rerun()
     pos = next((p for p in cfg.portfolio if p.name == name), None)
@@ -719,22 +749,20 @@ def page_position(name: str):
 
 # ------------------------------------------------------------ pagina: portafoglio
 
-def page_portfolio():
+def portfolio_analysis(sections: tuple, show_period: bool = True) -> None:
+    """Analisi delle posizioni (portafoglio da PP): `sections` ⊂ {posizioni, rischio, sovrapposizioni, esg, matrice}."""
     refs, labels, port, holdings, warns = base_data(st.session_state.refresh)
-    if st.session_state.get("pos"):
-        return page_position(st.session_state.pos)
     if warns:
         with st.expander(f"Avvisi sul portafoglio ({len(warns)})"):
             for w in warns:
                 st.write("• " + w)
-    C.page_title("Analisi del portafoglio",
-                 f"Sovrapposizioni tra le posizioni (correlazione ≥ {cfg.redundancy_threshold:.2f}, significativa al "
-                 f"{1 - cfg.alpha:.0%}) e contributo di ciascuna al rischio. Segnali statistici sui rendimenti passati, "
-                 "non raccomandazioni: contano anche costi, tasse, orizzonte e scopo del titolo.")
-    period = st.segmented_control("Periodo per rischio e sovrapposizioni", ["Storico completo", "Ultimi 2 anni"],
-                                  default="Storico completo", key="pa_period",
-                                  help="Vale per le cinque cifre qui sotto, il contributo al rischio, i candidati da rivedere "
-                                       "e la matrice. I colori delle posizioni usano invece il «periodo del giudizio».") or "Storico completo"
+    if show_period:
+        period = st.segmented_control("Periodo per rischio e sovrapposizioni", ["Storico completo", "Ultimi 2 anni"],
+                                      default="Storico completo", key="pa_period",
+                                      help="Vale per il contributo al rischio, le sovrapposizioni e la matrice. I colori delle posizioni "
+                                           "usano invece il «periodo del giudizio».") or "Storico completo"
+    else:
+        period = st.session_state.get("pa_period") or "Storico completo"
     last = None if period == "Storico completo" else cfg.window_2y_weeks
     since = None if last is None else port.index.max() - pd.Timedelta(weeks=last)
     wts = {p.name: p.weight for p in cfg.portfolio if p.name in holdings}
@@ -743,115 +771,114 @@ def page_portfolio():
                           require_robust=cfg.require_spearman)
     risk = S.risk_contributions(holdings, wts, last, min_n=104)
 
-    top = risk.table["quota"].idxmax() if risk else None
-    C.kpis([
-        ("Volatilità portafoglio", f"{risk.port_vol:.1%}" if risk else "–",
-         f"{risk.n} settimane" if risk else "", G.TERMS["vol"].short, "p-risk"),
-        ("Posizioni", str(len(wts)), f"{sum(wts.values()):.1f}% del capitale", "Posizioni con dati di prezzo", "p-pos"),
-        ("Coppie sopra soglia", str(len(pairs)), f"correlazione ≥ {cfg.redundancy_threshold:.2f}", G.TERMS["redundancy"].short, "p-cand"),
-        ("Candidati da rivedere", str(len(sugg)), "posizione più piccola della coppia", G.TERMS["redundancy"].what, "p-cand"),
-        ("Maggior contributo al rischio", f"{risk.table.loc[top, 'quota']:.0f}%" if risk else "–",
-         top or "", G.TERMS["risk"].short, "p-risk"),
-    ])
+    if "posizioni" in sections:
+        with C.box():
+            C.section("Le tue posizioni", None, anchor="p-pos", sub=
+                      "Clicca una posizione per valutarla come se non l'avessi (validazione a ritroso)")
+            vp = st.segmented_control("Periodo del giudizio sulle posizioni", list(PERIODS), key="vp_main",
+                                      default=st.session_state.get("vperiod", DEFAULT_PERIOD),
+                                      help="Periodo su cui si calcolano i cinque verdetti di ogni posizione: correlazione con il resto "
+                                           "del portafoglio, effetto sul rischio, ribassi, rendimento per rischio, calo massimo.") or DEFAULT_PERIOD
+            st.session_state.vperiod = vp
+            order = sorted(wts, key=lambda k: -wts[k])
+            lv = position_levels(st.session_state.refresh, vp)
+            css = []
+            for i, k in enumerate(order):
+                if lv.get(k) is None:   # dati insufficienti: tratteggiato, distinto dal grigio pieno di «Dipende»
+                    css.append(f".st-key-pos_{i} button {{background: transparent; color: {T.FAINT}; border: 1.5px dashed #9ca3af;}}")
+                else:
+                    full, bg, fg = T.LV[lv[k]]
+                    css.append(f".st-key-pos_{i} button {{background: {bg}; color: {fg}; border: 1.5px solid {full};}}"
+                               f".st-key-pos_{i} button:hover {{background: {full}; color: #fff; border-color: {full};}}")
+            st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
+            cols = st.columns(4)
+            for i, k in enumerate(order):
+                if cols[i % 4].button(f"{k} · {wts[k]:.1f}%", key=f"pos_{i}", width="stretch"):
+                    st.session_state.pos = k
+                    st.session_state.scroll_top = True
+                    st.rerun()
+            st.markdown("<div class='kpi-s'>Colore = verdetto del colpo d'occhio a ritroso: "
+                        + " ".join(f"<span class='pill pill-l{abs(l) if l >= 0 else 'm' + str(abs(l))}'>{t}</span>"
+                                   for l, t in ((-2, "Non ha senso"), (-1, "Poco sensato"), (0, "Dipende"),
+                                                (1, "Ha senso"), (2, "Ha molto senso")))
+                        + " · bordo tratteggiato = dati insufficienti.</div>", unsafe_allow_html=True)
 
-    with C.box():
-        C.section("Le tue posizioni", None, anchor="p-pos", sub=
-                  "Clicca una posizione per valutarla come se non l'avessi (validazione a ritroso)")
-        vp = st.segmented_control("Periodo del giudizio sulle posizioni", list(PERIODS), key="vp_main",
-                                  default=st.session_state.get("vperiod", DEFAULT_PERIOD),
-                                  help="Periodo su cui si calcolano i cinque verdetti di ogni posizione: correlazione con il resto "
-                                       "del portafoglio, effetto sul rischio, ribassi, rendimento per rischio, calo massimo.") or DEFAULT_PERIOD
-        st.session_state.vperiod = vp
-        order = sorted(wts, key=lambda k: -wts[k])
-        lv = position_levels(st.session_state.refresh, vp)
-        css = []
-        for i, k in enumerate(order):
-            if lv.get(k) is None:   # dati insufficienti: tratteggiato, distinto dal grigio pieno di «Dipende»
-                css.append(f".st-key-pos_{i} button {{background: transparent; color: {T.FAINT}; border: 1.5px dashed #9ca3af;}}")
+    if "rischio" in sections:
+        with C.box():
+            C.section("Contributo al rischio", ["risk", "beta_port"], anchor="p-risk", sub=
+                      "Quanta parte della varianza del portafoglio viene da ciascuna posizione, rispetto al suo peso")
+            if risk is None:
+                st.info("Dati insufficienti per stimare il contributo al rischio.")
             else:
-                full, bg, fg = T.LV[lv[k]]
-                css.append(f".st-key-pos_{i} button {{background: {bg}; color: {fg}; border: 1.5px solid {full};}}"
-                           f".st-key-pos_{i} button:hover {{background: {full}; color: #fff; border-color: {full};}}")
-        st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
-        cols = st.columns(4)
-        for i, k in enumerate(order):
-            if cols[i % 4].button(f"{k} · {wts[k]:.1f}%", key=f"pos_{i}", width="stretch"):
-                st.session_state.pos = k
-                st.session_state.scroll_top = True
-                st.rerun()
-        st.markdown("<div class='kpi-s'>Colore = verdetto del colpo d'occhio a ritroso: "
-                    + " ".join(f"<span class='pill pill-l{abs(l) if l >= 0 else 'm' + str(abs(l))}'>{t}</span>"
-                               for l, t in ((-2, "Non ha senso"), (-1, "Poco sensato"), (0, "Dipende"),
-                                            (1, "Ha senso"), (2, "Ha molto senso")))
-                    + " · bordo tratteggiato = dati insufficienti.</div>", unsafe_allow_html=True)
+                if risk.dropped:
+                    st.caption(f"Stima su {risk.n} settimane. Escluse perché con meno di 2 anni di storia: " + ", ".join(risk.dropped) + ".")
+                st.plotly_chart(charts.risk_bars(risk.table, cls), width="stretch", key="risk_bars")
+                hot = risk.table[risk.table["rapporto"] > 1.5].sort_values("quota", ascending=False).head(3)
+                cold = risk.table[risk.table["rapporto"] < 0.5].sort_values("quota").head(3)
+                for k, r in hot.iterrows():
+                    C.insight(G.read_risk(k, r["peso"], r["quota"]), warn=True)
+                for k, r in cold.iterrows():
+                    C.insight(G.read_risk(k, r["peso"], r["quota"]))
+                with st.expander("Tabella completa"):
+                    t = risk.table.sort_values("quota", ascending=False)
+                    st.dataframe(pd.DataFrame({
+                        "Posizione": t.index, "Peso %": t["peso"].round(1), "Quota di rischio %": t["quota"].round(1),
+                        "Rischio/peso": t["rapporto"].round(2), "Beta verso portafoglio": t["beta_port"].round(2),
+                        "Volatilità annua": (t["vol"] * 100).round(1)}), hide_index=True, width="stretch")
 
-    with C.box():
-        C.section("Contributo al rischio", ["risk", "beta_port"], anchor="p-risk", sub=
-                  "Quanta parte della varianza del portafoglio viene da ciascuna posizione, rispetto al suo peso")
-        if risk is None:
-            st.info("Dati insufficienti per stimare il contributo al rischio.")
-        else:
-            if risk.dropped:
-                st.caption(f"Stima su {risk.n} settimane. Escluse perché con meno di 2 anni di storia: " + ", ".join(risk.dropped) + ".")
-            st.plotly_chart(charts.risk_bars(risk.table, cls), width="stretch", key="risk_bars")
-            hot = risk.table[risk.table["rapporto"] > 1.5].sort_values("quota", ascending=False).head(3)
-            cold = risk.table[risk.table["rapporto"] < 0.5].sort_values("quota").head(3)
-            for k, r in hot.iterrows():
-                C.insight(G.read_risk(k, r["peso"], r["quota"]), warn=True)
-            for k, r in cold.iterrows():
-                C.insight(G.read_risk(k, r["peso"], r["quota"]))
-            with st.expander("Tabella completa"):
-                t = risk.table.sort_values("quota", ascending=False)
-                st.dataframe(pd.DataFrame({
-                    "Posizione": t.index, "Peso %": t["peso"].round(1), "Quota di rischio %": t["quota"].round(1),
-                    "Rischio/peso": t["rapporto"].round(2), "Beta verso portafoglio": t["beta_port"].round(2),
-                    "Volatilità annua": (t["vol"] * 100).round(1)}), hide_index=True, width="stretch")
+    if "sovrapposizioni" in sections:
+        with C.box():
+            C.section("Candidati da rivedere", ["redundancy", "spearman"], anchor="p-cand", sub=
+                      f"Coppie con correlazione ≥ {cfg.redundancy_threshold:.2f}: si segnala la posizione più piccola. "
+                      f"Periodo: {period.lower()} (si cambia nel Recap); le correlazioni sono su rendimenti settimanali.")
+            st.caption(f"Analizzate {len(holdings)} posizioni su {len(cfg.portfolio)} · fonte del portafoglio: "
+                       + ("Portfolio Performance" if cfg.portfolio_source == "pp" else "manuale (config.yaml / portfolio.yaml)")
+                       + (f" · senza serie di prezzi: {', '.join(p.name for p in cfg.portfolio if p.name not in holdings)}"
+                          if len(holdings) < len(cfg.portfolio) else ""))
+            if not pairs:
+                st.success(f"Nessuna coppia con correlazione ≥ {cfg.redundancy_threshold:.2f} nel periodo scelto.")
+            elif not sugg:
+                st.info("Nessun candidato: le coppie sopra soglia non superano il controllo con Spearman.")
+            else:
+                rows = [{"Da rivedere": f"{x.sell} ({x.weight_sell:.1f}%)", "Già coperto da": f"{x.keep} ({x.weight_keep:.1f}%)",
+                         "Correlazione": f"{x.r:+.2f}", "Spearman": f"{x.rho:+.2f}" if x.rho is not None else "–",
+                         "Robusta": "sì" if x.robust(cfg.redundancy_threshold) else "solo Pearson", "Settimane": x.n,
+                         "Vol. portafoglio": (f"{x.vol_before:.2%} → {x.vol_after:.2%} ({x.delta * 100:+.2f} punti)"
+                                              if x.delta is not None else "–")} for x in sugg]
+                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                st.caption("Vol. portafoglio = volatilità annua se il peso del candidato passa alla posizione che resta "
+                           "(rendimenti settimanali, stesso periodo). «solo Pearson» = il valore sui ranghi è sotto soglia.")
+            if pairs:
+                with st.expander(f"Tutte le coppie sopra soglia ({len(pairs)})"):
+                    st.dataframe(pd.DataFrame([{"A": f"{p.a} ({wts[p.a]:.1f}%)", "B": f"{p.b} ({wts[p.b]:.1f}%)",
+                                                "Correlazione": f"{p.r:+.2f}",
+                                                "Spearman": f"{p.rho:+.2f}" if p.rho is not None else "–",
+                                                "Robusta": "sì" if p.robust(cfg.redundancy_threshold) else "solo Pearson",
+                                                "Settimane": p.n} for p in pairs]), hide_index=True, width="stretch")
 
-    with C.box():
-        C.section("Candidati da rivedere", ["redundancy", "spearman"], anchor="p-cand", sub=
-                  f"Coppie con correlazione ≥ {cfg.redundancy_threshold:.2f}: si segnala la posizione più piccola")
-        if not pairs:
-            st.success(f"Nessuna coppia con correlazione ≥ {cfg.redundancy_threshold:.2f} nel periodo scelto.")
-        elif not sugg:
-            st.info("Nessun candidato: le coppie sopra soglia non superano il controllo con Spearman.")
-        else:
-            rows = [{"Da rivedere": f"{x.sell} ({x.weight_sell:.1f}%)", "Già coperto da": f"{x.keep} ({x.weight_keep:.1f}%)",
-                     "Correlazione": f"{x.r:+.2f}", "Spearman": f"{x.rho:+.2f}" if x.rho is not None else "–",
-                     "Robusta": "sì" if x.robust(cfg.redundancy_threshold) else "solo Pearson", "Settimane": x.n,
-                     "Vol. portafoglio": (f"{x.vol_before:.2%} → {x.vol_after:.2%} ({x.delta * 100:+.2f} punti)"
-                                          if x.delta is not None else "–")} for x in sugg]
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-            st.caption("Vol. portafoglio = volatilità annua se il peso del candidato passa alla posizione che resta "
-                       "(rendimenti settimanali, stesso periodo). «solo Pearson» = il valore sui ranghi è sotto soglia.")
-        if pairs:
-            with st.expander(f"Tutte le coppie sopra soglia ({len(pairs)})"):
-                st.dataframe(pd.DataFrame([{"A": f"{p.a} ({wts[p.a]:.1f}%)", "B": f"{p.b} ({wts[p.b]:.1f}%)",
-                                            "Correlazione": f"{p.r:+.2f}",
-                                            "Spearman": f"{p.rho:+.2f}" if p.rho is not None else "–",
-                                            "Robusta": "sì" if p.robust(cfg.redundancy_threshold) else "solo Pearson",
-                                            "Settimane": p.n} for p in pairs]), hide_index=True, width="stretch")
+    if "esg" in sections:
+        with C.box():
+            C.section("Profilo ESG delle posizioni", [], "Etichetta SFDR da justETF e rating annotati in esg.yaml")
+            load = st.button("Carica / aggiorna dati ESG da justETF", key="esg_all",
+                             help="Legge la pagina justETF di ogni posizione (una richiesta ciascuna, poi in cache per 30 giorni).")
+            rows = []
+            for p in sorted(cfg.portfolio, key=lambda q: -q.weight):
+                if p.name not in holdings:
+                    continue
+                rows.append(f"<tr><td>{C.esc(p.name)}</td><td>{p.weight:.1f}%</td>"
+                            f"<td>{esg_badges(p.isin, p.name, refresh=load, fetch=load)}</td></tr>")
+            st.markdown("<table class='tbl'><tr><th>Posizione</th><th>Peso</th><th>ESG</th></tr>" + "".join(rows)
+                        + "</table>", unsafe_allow_html=True)
+            st.caption("Titoli singoli (Campari, Iren), BTP e ETC sull'oro non hanno l'etichetta SFDR di justETF: per "
+                       "loro serve un rating a mano in esg.yaml. L'etichetta SFDR non è un punteggio ESG.")
 
-    with C.box():
-        C.section("Profilo ESG delle posizioni", [], "Etichetta SFDR da justETF e rating annotati in esg.yaml")
-        load = st.button("Carica / aggiorna dati ESG da justETF", key="esg_all",
-                         help="Legge la pagina justETF di ogni posizione (una richiesta ciascuna, poi in cache per 30 giorni).")
-        rows = []
-        for p in sorted(cfg.portfolio, key=lambda q: -q.weight):
-            if p.name not in holdings:
-                continue
-            rows.append(f"<tr><td>{C.esc(p.name)}</td><td>{p.weight:.1f}%</td>"
-                        f"<td>{esg_badges(p.isin, p.name, refresh=load, fetch=load)}</td></tr>")
-        st.markdown("<table class='tbl'><tr><th>Posizione</th><th>Peso</th><th>ESG</th></tr>" + "".join(rows)
-                    + "</table>", unsafe_allow_html=True)
-        st.caption("Titoli singoli (Campari, Iren), BTP e ETC sull'oro non hanno l'etichetta SFDR di justETF: per "
-                   "loro serve un rating a mano in esg.yaml. L'etichetta SFDR non è un punteggio ESG.")
-
-    with C.box():
-        C.section("Matrice delle posizioni", ["corr", "signif"])
-        ser = {f"{h} ({wts[h]:.1f}%)": s for h, s in holdings.items() if h in wts}
-        grp = {f"{h} ({wts[h]:.1f}%)": cls.get(h, "Altro") for h in holdings if h in wts}
-        st.plotly_chart(charts.heatmap(charts.group_sort(ser, grp), cfg.alpha, since, grp),
-                        width="stretch", key="mx_port")
+    if "matrice" in sections:
+        with C.box():
+            C.section("Matrice delle posizioni", ["corr", "signif"])
+            ser = {f"{h} ({wts[h]:.1f}%)": s for h, s in holdings.items() if h in wts}
+            grp = {f"{h} ({wts[h]:.1f}%)": cls.get(h, "Altro") for h in holdings if h in wts}
+            st.plotly_chart(charts.heatmap(charts.group_sort(ser, grp), cfg.alpha, since, grp),
+                            width="stretch", key="mx_port")
 
 
 # ------------------------------------------------------------ pagina: guida
@@ -862,6 +889,8 @@ GUIDE = [
                                                                               "beta_asym", "beta_joint", "beta_port"]),
     ("Performance", "Rendimento e cali", ["perf", "cagr", "maxdd", "sharpe", "capture", "poswk", "vol"]),
     ("Portafoglio", "Effetto sul rischio e sovrapposizioni", ["add_effect", "risk", "redundancy", "quick"]),
+    ("Recap", "Il portafoglio reale nel tempo", ["versato", "twr", "srri", "neff", "scenario"]),
+    ("Interventi", "Come riequilibrare il portafoglio", ["interventi", "overlap_port", "ai_bubble", "scenari"]),
 ]
 
 
@@ -886,6 +915,30 @@ def page_setup():
     C.page_title("Il mio portafoglio",
                  "Inserisci le tue posizioni: l'app costruisce il portafoglio con questi pesi e giudica ogni nuovo titolo "
                  "rispetto a lui. I dati restano sul tuo computer.")
+    pp_ok = cfg.pp_file is not None and cfg.pp_file.exists()
+
+    def _set_src():
+        set_portfolio_source("pp" if st.session_state.pf_src.startswith("Portfolio") else "manuale")
+        st.cache_data.clear()
+        st.session_state.pop("pf_df", None)
+        st.session_state.refresh += 1
+
+    st.radio("Da dove leggere il portafoglio", ["Portfolio Performance (pesi reali)", "Manuale (lo scrivo io)"], horizontal=True,
+             index=0 if cfg.portfolio_source == "pp" else 1, key="pf_src", on_change=_set_src, disabled=not pp_ok,
+             help="Con Portfolio Performance le posizioni e i pesi sono quelli reali (titoli con quote > 0, fondo pensione escluso), "
+                  "aggiornati a ogni apertura del file: Valuta un titolo, Recap e Interventi usano lo stesso portafoglio.")
+    if not pp_ok:
+        st.caption("Per leggere il portafoglio da Portfolio Performance imposta `portfolio_performance_file` in config.yaml.")
+    for w_ in cfg.portfolio_warnings:
+        st.warning(w_)
+    if cfg.portfolio_source == "pp":
+        with C.box():
+            C.section("Posizioni lette da Portfolio Performance", None,
+                      "Nessuna modifica da fare qui: cambiano quando cambia il file. I pesi sono sul valore dei titoli (liquidità e fondo pensione esclusi).")
+            st.dataframe(pd.DataFrame([{"Posizione": p.name, "ISIN": p.isin, "Peso %": round(p.weight, 2), "Classe": p.asset_class}
+                                       for p in cfg.portfolio]), hide_index=True, width="stretch")
+            st.caption(f"{len(cfg.portfolio)} posizioni · file: {cfg.pp_file}")
+        return
     if is_example():
         st.info("Ora vedi un **portafoglio di esempio**. Sostituisci le righe con le tue posizioni e premi «Salva».", icon="ℹ️")
     if "pf_df" not in st.session_state:
@@ -943,7 +996,7 @@ def page_setup():
         for w in warns_:
             st.warning(w)
         if save:
-            save_portfolio(clean, pp.strip() or None)
+            save_portfolio(clean, pp.strip() or None, source="manuale")
             st.cache_data.clear()
             st.session_state.pop("pf_df", None)
             st.session_state.refresh += 1
@@ -962,9 +1015,22 @@ def page_setup():
 
 # ------------------------------------------------------------ navigazione
 
+def page_recap():
+    if st.session_state.get("pos"):                # valutazione a ritroso di una posizione (si apre cliccandola più sotto)
+        return page_position(st.session_state.pos)
+    recap_page.render(cfg)
+    portfolio_analysis(("posizioni", "rischio", "esg", "matrice"))
+
+
+def page_interventi():
+    optimize_page.render(cfg)
+    portfolio_analysis(("sovrapposizioni",), show_period=False)
+
+
 PAGES = {
     "evaluate": st.Page(page_evaluate, title="Valuta un titolo", icon="🔎", url_path="valuta", default=True),
-    "portfolio": st.Page(page_portfolio, title="Portafoglio", icon="📊", url_path="portafoglio"),
+    "recap": st.Page(page_recap, title="Recap", icon="🧭", url_path="recap"),
+    "interventi": st.Page(page_interventi, title="Interventi", icon="🛠️", url_path="interventi"),
     "setup": st.Page(page_setup, title="Il mio portafoglio", icon="✏️", url_path="mio-portafoglio"),
     "guide": st.Page(page_guide, title="Guida", icon="📖", url_path="guida"),
 }
