@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-CANVAS, CARD, BORDER = "#f4f5f7", "#ffffff", "#e5e7eb"
+CANVAS, CARD, BORDER = "#f5f5f7", "#ffffff", "#e6e6eb"
 INK, MUTED, FAINT = "#111827", "#4b5563", "#6f7887"
 ACCENT, ACCENT_SOFT = "#5b6ef5", "#eef0ff"
 FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif'
@@ -14,10 +14,15 @@ FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", s
 # diverse tra 0 e 1, non una sola sfumatura.
 SCALE = [[0.0, "#4f9d99"], [0.25, "#a8d8cf"], [0.5, "#f4f2ec"], [0.625, "#fbeeb8"],
          [0.75, "#f8c99a"], [0.875, "#ee9fa3"], [1.0, "#b3779f"]]
+ZEBRA = ("#f1f3fe", "#eef8f6")        # due tinte tenui alternate nelle tabelle
 NS_BG, NS_FG = "#f3f4f6", "#9ca3af"
-EQ_COL, RATE_COL, PORT_COL = "#5b6ef5", "#e9a45c", "#374151"
+# Palette categoriale unica (toni «sistema» morbidi, stile Apple). Ogni colore ha UN ruolo: nello stesso grafico non se ne ripete nessuno.
+PAL = {"indigo": "#5b6ef5", "amber": "#f5a54a", "teal": "#2fb5a6", "pink": "#f0678a", "violet": "#a56bd6", "gold": "#d8b32a",
+       "sky": "#3aa0ef", "green": "#58be6f", "coral": "#f0795f", "magenta": "#c25bb8", "slate": "#8a94a6", "lime": "#9bc34a", "brown": "#c98a5a",
+       "grey": "#c4c9d4"}
+EQ_COL, RATE_COL, PORT_COL = PAL["indigo"], PAL["amber"], "#374151"
 GROUP_ORDER = ["Titolo valutato", "Azioni", "Obbligazioni", "Altro", "Portafoglio"]
-GROUP_COL = {"Titolo valutato": "#8a5fb0", "Azioni": "#5b6ef5", "Obbligazioni": "#d98a3d",
+GROUP_COL = {"Titolo valutato": PAL["violet"], "Azioni": PAL["indigo"], "Obbligazioni": PAL["amber"],
              "Altro": "#6b7280", "Portafoglio": INK}
 # cinque livelli del colpo d'occhio: (colore pieno, sfondo pillola, testo pillola)
 LV = {2: ("#3fa96b", "#d7f0e1", "#14663a"), 1: ("#7cc796", "#e8f6ee", "#17683a"), 0: ("#c9ced6", "#f3f4f6", "#4b5563"),
@@ -42,16 +47,20 @@ def gradient_css() -> str:
 CSS = f"""<style>
 .stApp, .stMarkdown, p, label, button, input, textarea, td, th, li, h1, h2, h3, h4 {{font-family: {FONT};}}
 .stApp {{background: {CANVAS};}}
-.block-container {{padding-top: 1.6rem; padding-bottom: 4rem; max-width: 1240px;}}
-header[data-testid="stHeader"] {{background: {CANVAS}; border-bottom: 1px solid {BORDER};}}
+.block-container, [data-testid="stMainBlockContainer"] {{padding-top: 5.5rem; padding-bottom: 4rem; max-width: 1240px;}}   /* l'header fisso (navigazione in alto) è alto ~3,75rem: sotto di lui, non dietro */
+header[data-testid="stHeader"] {{background: rgba(245,245,247,.72); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid rgba(0,0,0,.06);}}
+h1, h2, h3 {{letter-spacing: -.02em;}}
+button[data-testid^="stBaseButton-"] {{transition: background .15s, border-color .15s, box-shadow .15s;}}
+button[data-testid="stBaseButton-secondary"], button[data-testid="stBaseButton-primary"] {{border-radius: 980px; padding-left: 16px; padding-right: 16px;}}
 .stAppDeployButton, [data-testid="stAppDeployButton"] {{display: none;}}
 [data-testid="stSidebar"] {{background: {CARD}; border-right: 1px solid {BORDER};}}
 [data-testid="stSidebar"] h2 {{font-size: 1.05rem; font-weight: 650;}}
 
 /* schede: ogni st.container(border=True) */
-[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {{border-radius: 14px;}}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {{border-radius: 18px;}}
 div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1px solid {BORDER} !important;
-    border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04);}}
+    border-radius: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.04);}}
 [class*="st-key-boxa_"] {{background: linear-gradient(180deg, #eef0ff 0%, #e6e9fb 100%) !important; border: 1px solid #d3d8f6 !important;
     border-left: 5px solid #5b6ef5 !important; border-radius: 14px; box-shadow: 0 1px 3px rgba(91,110,245,.10);}}
 [class*="st-key-boxb_"] {{background: linear-gradient(180deg, #ecf7f4 0%, #e1f1ed 100%) !important; border: 1px solid #c8e4dd !important;
@@ -75,25 +84,23 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
             display: grid; place-items: center; font-size: 16px;}}
 .app-title {{font-size: 1.35rem; font-weight: 650; letter-spacing: -.02em; color: {INK}; line-height: 1.1;}}
 .app-sub {{font-size: .82rem; color: {MUTED};}}
-.page-title {{font-size: 1.6rem; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 2px 0; display: inline-block;
-              background: linear-gradient(90deg, #3f51d6 0%, #4f9d99 100%); -webkit-background-clip: text; background-clip: text;
-              -webkit-text-fill-color: transparent; color: #3f51d6;}}
+.page-title {{font-size: 2.1rem; font-weight: 700; letter-spacing: -.03em; margin: 6px 0 2px 0; display: inline-block; color: {INK};}}
 .page-sub {{font-size: .9rem; color: {MUTED}; margin-bottom: 14px; max-width: 880px;}}
 
 /* sezioni */
-.sec-t {{font-size: 1.05rem; font-weight: 700; color: #26307a; letter-spacing: -.01em;}}
+.sec-t {{font-size: 1.15rem; font-weight: 700; color: {INK}; letter-spacing: -.02em;}}
 .sec-s {{font-size: .82rem; color: {MUTED}; margin-top: 1px;}}
 
 /* KPI */
 .kpis {{display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin: 6px 0 14px 0;}}
 .kpis.six {{grid-template-columns: repeat(3, minmax(0, 1fr));}}
 @media (max-width: 760px) {{.kpis.six {{grid-template-columns: repeat(2, minmax(0, 1fr));}}}}
-.kpi-link {{cursor: pointer; transition: border-color .15s, box-shadow .15s;}}
-.kpi-link:hover {{border-color: {ACCENT}; box-shadow: 0 2px 10px rgba(91,110,245,.18);}}
-.kpi {{background: {CARD}; border: 1px solid {BORDER}; border-top: 3px solid #b9c2fb; border-radius: 14px; padding: 14px 16px;
-       box-shadow: 0 1px 3px rgba(16,24,40,.06);}}
-.kpi-l {{font-size: .76rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: {MUTED};}}
-.kpi-v {{font-size: 1.75rem; font-weight: 650; letter-spacing: -.02em; color: {INK}; margin-top: 4px;
+.kpi-link {{cursor: pointer; transition: transform .15s, box-shadow .15s;}}
+.kpi-link:hover {{transform: translateY(-2px); box-shadow: 0 10px 28px rgba(91,110,245,.16);}}
+.kpi {{background: {CARD}; border: 1px solid {BORDER}; border-radius: 18px; padding: 16px 18px;
+       box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.04);}}
+.kpi-l {{font-size: .78rem; font-weight: 600; letter-spacing: .01em; color: {MUTED};}}
+.kpi-v {{font-size: 2rem; font-weight: 650; letter-spacing: -.03em; color: {INK}; margin-top: 4px;
          font-variant-numeric: tabular-nums;}}
 .kpi-s {{font-size: .82rem; color: {MUTED}; margin-top: 2px;}}
 
@@ -110,7 +117,7 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
 .meter {{display: flex; gap: 3px; margin: 8px 0 2px 0;}}
 .meter i {{flex: 1; height: 6px; border-radius: 3px; background: #e9ebef;}}
 .sumbar {{display: flex; align-items: center; gap: 18px; flex-wrap: wrap; background: #fafbff; border: 1px solid {BORDER};
-          border-radius: 14px; padding: 16px 20px; margin: 4px 0 12px 0; box-shadow: 0 2px 8px rgba(16,24,40,.06);}}
+          border-radius: 18px; padding: 16px 20px; margin: 4px 0 12px 0; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05);}}
 .sumbar .big {{font-size: 1.4rem; font-weight: 700; padding: 7px 20px; box-shadow: 0 1px 4px rgba(16,24,40,.10);}}
 .sumscale {{flex: 1; min-width: 260px;}}
 .sumscale .labs {{display: flex; justify-content: space-between; font-size: .76rem; color: {MUTED}; margin-top: 2px;}}
@@ -130,11 +137,17 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{background: {CARD}; border: 1p
 
 /* tabelle */
 table.tbl {{width: 100%; border-collapse: separate; border-spacing: 0 4px; font-size: .92rem;}}
-table.tbl th {{font-size: .76rem; text-transform: uppercase; letter-spacing: .05em; color: {MUTED}; font-weight: 600;
-               text-align: center; padding: 2px 6px;}}
+table.tbl th {{font-size: .76rem; text-transform: uppercase; letter-spacing: .05em; color: #3f4a8a; font-weight: 700;
+               text-align: center; padding: 2px 6px 6px; border-bottom: 2px solid #d6dbfb;}}
+table.tbl td:first-child {{font-weight: 650; color: {INK};}}
 table.tbl th:first-child, table.tbl td:first-child {{text-align: left;}}
 table.tbl td {{padding: 7px 6px; text-align: center; font-variant-numeric: tabular-nums;}}
 table.tbl td.cell {{border-radius: 9px;}}
+/* righe alternate in due tinte tenui (azzurro-lilla e verde acqua); la matrice delle correlazioni ha celle già colorate: esclusa */
+table.tbl tr:not(:has(td.cell)):nth-child(even) td {{background: {ZEBRA[0]};}}
+table.tbl tr:not(:has(td.cell)):nth-child(odd):not(:first-child) td {{background: {ZEBRA[1]};}}
+table.tbl tr:not(:has(td.cell)) td:first-child {{border-radius: 10px 0 0 10px; padding-left: 10px;}}
+table.tbl tr:not(:has(td.cell)) td:last-child {{border-radius: 0 10px 10px 0; padding-right: 10px;}}
 .legend {{margin-top: 10px; font-size: .8rem; color: {MUTED};}}
 .legend .bar {{height: 8px; border-radius: 6px; background: {gradient_css()}; margin-bottom: 3px;}}
 .legend .row {{display: flex; justify-content: space-between;}}
@@ -153,7 +166,9 @@ table.tbl td.cell {{border-radius: 9px;}}
 /* navigazione a segmenti */
 [data-testid="stSegmentedControl"] button {{font-weight: 600;}}
 .stTabs [data-baseweb="tab-list"] {{gap: 4px;}}
-.stTabs [data-baseweb="tab"] {{font-weight: 600; border-radius: 8px; padding: 6px 12px;}}
+.stTabs [data-baseweb="tab"] {{font-weight: 600; border-radius: 980px; padding: 6px 14px;}}
+[data-testid="stSegmentedControl"] {{border-radius: 980px;}}
+[data-testid="stSegmentedControl"] button {{border-radius: 980px;}}
 .term-what {{color: {INK};}}
 .term-k {{font-size: .76rem; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; color: {MUTED};
           margin-top: 10px;}}

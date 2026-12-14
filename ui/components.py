@@ -1,6 +1,8 @@
 """Componenti HTML riutilizzabili: KPI, pillole, letture, tabelle, barra dell'intervallo, spiegazioni."""
 from __future__ import annotations
 
+import re
+
 import html
 
 import streamlit as st
@@ -87,7 +89,7 @@ def section(title: str, keys: list[str] | None = None, sub: str = "", anchor: st
     """Titolo di sezione con il pulsante «Come si legge» che spiega gli indicatori mostrati.
     `compact` per le colonne strette: etichetta corta, così non viene tagliata."""
     c1, c2 = st.columns([3, 1.4] if compact else [5, 1.6], vertical_alignment="center")
-    c1.markdown((f"<div id='{anchor}' style='scroll-margin-top:60px'></div>" if anchor else "")
+    c1.markdown((f"<div id='{anchor}' style='scroll-margin-top:110px'></div>" if anchor else "")
                 + f"<div class='sec-t'>{esc(title)}</div>" + (f"<div class='sec-s'>{esc(sub)}</div>" if sub else ""),
                 unsafe_allow_html=True)
     if keys:
@@ -152,16 +154,38 @@ def corr_table(rep, alpha: float, port_key: str) -> None:
     st.markdown("".join(h), unsafe_allow_html=True)
 
 
+def zebra(df):
+    """DataFrame con righe alternate nelle due tinte tenui del tema (per st.dataframe). Lavora sulla POSIZIONE della riga, non sull'indice
+    (che può essere testuale o con duplicati). Se lo Styler non è disponibile, restituisce df."""
+    try:
+        d = df.reset_index(drop=True)
+        sty = d.style.apply(lambda col: [f"background-color: {T.ZEBRA[i % 2]}" for i in range(len(col))], axis=0)
+        return sty.set_properties(subset=[d.columns[0]], **{"font-weight": "700"}) if len(d.columns) else sty
+    except Exception:
+        return df
+
+
+_SIGN_COLS = ("utile", "plusvalenza", "rendimento")        # colonne in cui + = bene (verde) e − = male (rosso)
+_SIGNED = re.compile(r"^[+−-]\s?\d")
+
+
 def simple_table(columns: list[str], rows: list[list[str]]) -> None:
+    """Tabella HTML: prima colonna in grassetto, intestazione colorata, valori con segno verdi/rossi nelle colonne di utile e rendimento."""
     head = "<tr>" + "".join(f"<th>{esc(c)}</th>" for c in columns) + "</tr>"
-    def cell(v):                                    # (testo, colore) = cella colorata e in grassetto
+    signed = [any(k in c.lower() for k in _SIGN_COLS) for c in columns]
+
+    def cell(v, j):                                 # (testo, colore) = cella colorata e in grassetto
         if isinstance(v, dict) and "html" in v:                 # cella già in HTML (chip colorati): chi la costruisce deve aver fatto l'escape
             return f"<td>{v['html']}</td>"
         if isinstance(v, tuple):
             return f"<td style='color:{v[1]};font-weight:600'>{esc(str(v[0]))}</td>"
-        return f"<td>{esc(str(v))}</td>"
+        txt = str(v)
+        if j < len(signed) and signed[j] and _SIGNED.match(txt):
+            col = T.LV[-2][2] if txt[0] in "−-" else T.LV[2][2]
+            return f"<td style='color:{col};font-weight:650'>{esc(txt)}</td>"
+        return f"<td>{esc(txt)}</td>"
 
-    body = "".join("<tr>" + "".join(cell(v) for v in r) + "</tr>" for r in rows)
+    body = "".join("<tr>" + "".join(cell(v, j) for j, v in enumerate(r)) + "</tr>" for r in rows)
     st.markdown(f"<table class='tbl'>{head}{body}</table>", unsafe_allow_html=True)
 
 

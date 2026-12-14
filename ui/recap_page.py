@@ -11,6 +11,7 @@ from corrtool.ppdata import load_pp, position_table, total_series, values_by_sec
 
 from . import components as C
 from . import recap_charts as RC
+from . import theme as T
 
 DIMS = ["classe", "geografia", "rischio", "strumento", "emittente", "gestore"]
 PERIODS = {"Tutto": None, "5 anni": 5, "3 anni": 3, "1 anno": 1}
@@ -68,9 +69,11 @@ def render(cfg) -> None:
     C.kpis([
         ("Valore attuale", eur(last["valore"]), f"titoli {eur(last['titoli'])} · liquidità {eur(last['liquidita'])} · fondo pensione {eur(last['pensione'])}",
          "Titoli ai prezzi dell'ultimo giorno, liquidità sui conti e fondo pensione (saldo dei versamenti)", "r-valore"),
-        ("Versato netto", eur(last["versato"]), "capitale iniziale + versamenti − prelievi", G.TERMS["versato"].short, "r-valore"),
-        ("Utile totale", eur(gain, True), pct(gain / last["versato"], 1, True) + " sul versato" if last["versato"] > 0 else "",
-         "Valore attuale meno versato netto", "r-valore"),
+        ("Versato netto", eur(last["versato"]),
+         f"valore al {ts.index[0]:%d/%m/%Y} {eur(ts['valore'].iloc[0])} + versato da allora {eur(last['versato'] - ts['versato'].iloc[0], True)}",
+         G.TERMS["versato"].short, "r-valore"),
+        (f"Utile dal {ts.index[0]:%d/%m/%Y}", eur(gain, True), pct(gain / last["versato"], 1, True) + " sul versato" if last["versato"] > 0 else "",
+         "Valore attuale meno versato netto: guadagno maturato solo dalla data di inizio, non da sempre", "r-valore"),
         ("Rendimento annuo (TWR)", pct(perf["cagr"], 1, True), f"1 anno {pct(perf['r1y'], 1, True)} · 3 anni {pct(perf['r3y'], 1, True)}",
          G.TERMS["twr"].short, "r-rend"),
         ("Volatilità annua", pct(perf["vol"], 1), "da rendimenti settimanali", G.TERMS["vol"].short, "r-rischio"),
@@ -86,8 +89,10 @@ def render(cfg) -> None:
         t1, t2 = st.tabs(["Valore e versato", "Rendimento e cali (TWR)"])
         with t1:
             st.plotly_chart(RC.value_chart(_slice(ts[ts.index >= perf["start"]], y)), width="stretch", key="rc_value")
-            st.caption("La distanza tra l'area (valore) e la linea nera (versato netto) è l'utile in euro. "
-                       "Parte dal primo versamento di rilievo: prima, in PP, gli acquisti precedono i versamenti e il saldo è negativo.")
+            st.caption(f"**Area colorata** = quanto vale oggi il portafoglio (titoli, liquidità, fondo pensione). **Linea nera** = i soldi messi, cioè il valore al "
+                       f"{ts.index[0]:%d/%m/%Y} (capitale iniziale, che include i guadagni di prima) più i versamenti e meno i prelievi da allora. "
+                       "Quando l'area sta sopra la linea hai guadagnato, e la distanza è l'utile in euro; passa il mouse sulla linea per leggerlo. "
+                       "La linea sale solo con i versamenti: non cresce con i rendimenti. Se la liquidità è negativa (acquisti registrati prima del versamento) l'area scende sotto i titoli: il bordo alto è sempre il valore reale.")
         with t2:
             tw, dd = perf["twr"], perf["dd"]
             tw_s, dd_s = _slice(tw, y), _slice(dd, y)
@@ -113,10 +118,10 @@ def render(cfg) -> None:
         e = e[R.order_labels(dim, e.columns)] if dim == "rischio" else e
         now = e.iloc[-1]
         st.markdown("**Oggi**")
-        st.plotly_chart(RC.donut(now), width="stretch", key=f"rc_donut_{dim}")
+        st.plotly_chart(RC.donut(now, dim=dim), width="stretch", key=f"rc_donut_{dim}")
         st.markdown("**Nel tempo**")
         mode = st.segmented_control("Scala", ["% del totale", "Euro"], default="% del totale", key="rc_mode") or "% del totale"
-        st.plotly_chart(RC.stack_chart(_slice(e, PERIODS[per]), mode == "% del totale"), width="stretch", key=f"rc_stack_{dim}")
+        st.plotly_chart(RC.stack_chart(_slice(e, PERIODS[per]), mode == "% del totale", dim), width="stretch", key=f"rc_stack_{dim}")
         _change_table(e)
         for text, warn in _composition_insights(dim, now, D):
             C.insight(text, warn=warn)
@@ -129,12 +134,12 @@ def render(cfg) -> None:
         ar = R.avg_risk(D["expo"]["rischio"])
         with c1:
             st.markdown("**Rischio medio dei titoli (scala 1-7)**")
-            st.plotly_chart(RC.line_chart(_slice(ar.dropna()[lambda x: x.index >= perf["start"]], PERIODS[per]), "Rischio medio", "#e9a45c", ".2f", [1, 7]),
+            st.plotly_chart(RC.line_chart(_slice(ar.dropna()[lambda x: x.index >= perf["start"]], PERIODS[per]), "Rischio medio", T.PAL["amber"], ".2f", [1, 7]),
                             width="stretch", key="rc_avgrisk")
         with c2:
             st.markdown("**Volatilità annua (finestra di 26 settimane)**")
             vr = perf["vol_roll"]
-            st.plotly_chart(RC.line_chart(_slice(vr, PERIODS[per]) * 100, "Volatilità", "#5b6ef5", ".1f", None, "%"),
+            st.plotly_chart(RC.line_chart(_slice(vr, PERIODS[per]) * 100, "Volatilità", T.PAL["indigo"], ".1f", None, "%"),
                             width="stretch", key="rc_vol")
         conc = R.concentration(pos.set_index("uuid")["value"])
         C.kpis([
@@ -170,12 +175,23 @@ def render(cfg) -> None:
     with C.box():
         C.section("Dove stiamo andando", ["scenario"], anchor="r-scenario",
                   sub="Scenario aritmetico, non una previsione: cosa succede se versi e rendi come ipotizzato")
-        m12 = D["monthly"]
+        AVG = {"1 anno": 1, "3 anni": 3, "5 anni": 5, "Massimo": None}
+        stats = {k: R.window_averages(ts, perf["twr"], y, perf["start"]) for k, y in AVG.items()}
+        ok = [k for k, v in stats.items() if v is not None]
+        sel = st.segmented_control("Media storica su", ok, default="Massimo", key="rc_avg",
+                                   help="Rendimento e versamento mensile di partenza = media del tuo portafoglio sulla finestra scelta. "
+                                        "Le finestre più lunghe della storia disponibile non compaiono. Puoi comunque cambiare i valori a mano.") or "Massimo"
+        cagr, mall, yrs_w = stats[sel]
+        if st.session_state.get("rc_avg_applied") != sel:                # nuova finestra: i due campi ripartono dalla media storica
+            st.session_state["rc_rate"] = round(min(max(cagr * 100, -5.0), 15.0), 1)
+            st.session_state["rc_monthly"] = int(min(max(round(mall / 50) * 50, 0), 20000))
+            st.session_state["rc_avg_applied"] = sel
+        st.caption(" · ".join(f"{k}: {pct(v[0], 1, True)} l'anno, {eur(v[1])} al mese" for k, v in stats.items() if v is not None))
         a, b, c = st.columns(3)
-        rate = a.slider("Rendimento annuo ipotizzato", 0.0, 10.0, 3.0, 0.5, format="%.1f%%", key="rc_rate",
-                        help=f"Per confronto: rendimento annuo storico (TWR) {pct(perf['cagr'], 1)}, ultimo anno {pct(perf['r1y'], 1)}.") / 100
-        monthly = b.number_input("Versamento mensile (€)", 0, 20000, int(round(max(m12, 0) / 50) * 50), 50, key="rc_monthly",
-                                 help=f"Predefinito: media degli ultimi 12 mesi ({eur(m12)} al mese).")
+        rate = a.slider("Rendimento annuo ipotizzato", -5.0, 15.0, step=0.1, format="%.1f%%", key="rc_rate",
+                        help=f"Predefinito: rendimento annuo medio (TWR) sulla finestra «{sel}»: {pct(cagr, 1)}.") / 100
+        monthly = b.number_input("Versamento mensile (€)", 0, 20000, step=50, key="rc_monthly",
+                                 help=f"Predefinito: media mensile dei versamenti netti sulla finestra «{sel}»: {eur(mall)} al mese.")
         years = c.slider("Orizzonte (anni)", 1, 30, 10, key="rc_years")
         v0 = float(last["valore"])
         base, lo, hi = (R.project(v0, monthly, rate + d, years) for d in (0, -0.02, 0.02))
@@ -187,7 +203,7 @@ def render(cfg) -> None:
              "Quanto aggiunge il rendimento ipotizzato"),
         ])
         st.plotly_chart(RC.projection_chart(_slice(ts["valore"], 5), base, lo, hi), width="stretch", key="rc_proj")
-        st.caption("Rendimento costante, nessuna imposta, versamento mensile costante. I rendimenti reali variano da anno ad anno.")
+        st.caption("Di default rendimento e versamento mensile sono la media storica del tuo portafoglio; puoi cambiarli. Rendimento costante, nessuna imposta: i rendimenti reali variano da anno ad anno.")
 
 
 def _change_table(e: pd.DataFrame) -> None:

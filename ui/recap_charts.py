@@ -7,27 +7,55 @@ import plotly.graph_objects as go
 from . import theme as T
 from .charts import BASE, GRID
 
-FIXED = {"Azioni": "#5b6ef5", "Obbligazioni": "#e9a45c", "Liquidità": "#b4bac5", "Monetario": "#4f9d99",
-         "Materie prime": "#c9a227", "Governativi": "#e9a45c", "Societarie (corporate)": "#d9778f", "Obbligazioni miste": "#c97b4a",
-         "Azioni diversificate (fondi/ETF)": "#5b6ef5", "Banche": "#4f9d99", "Utilities": "#9bb85a", "Energia": "#6b8fd6",
-         "Consumi": "#b3779f", "Oro e materie prime": "#c9a227", "Altre azioni singole": "#8a5fb0", "Fondo pensione": "#8a5fb0", "Fondo pensione (Italia)": "#8a5fb0", "Fondo Perseo Sirio": "#8a5fb0", "Non classificato": "#e5e7eb",
-         "Europa": "#5b6ef5", "Italia": "#4f9d99", "America": "#e9a45c", "Asia/Pacifico": "#d9778f", "Globale": "#8a5fb0",
-         "Exchange Traded Fund": "#5b6ef5", "Obbligazione": "#e9a45c", "Azione": "#4f9d99", "Fondo Azionario": "#8a5fb0"}
+P = T.PAL
+COMMON = {"Liquidità": P["grey"], "Non classificato": "#e5e7eb", "Fondo pensione": P["violet"], "Fondo pensione (Italia)": P["violet"],
+          "Fondo Perseo Sirio": P["violet"], "Monetario": P["teal"], "Materie prime": P["gold"], "Oro e materie prime": P["gold"]}
+# colori fissi PER DIMENSIONE: la stessa etichetta ha sempre lo stesso colore in torta, aree e tabelle; dimensioni diverse non si imitano
+# (Europa non è del colore delle Azioni). Il viola è riservato al fondo pensione.
+FIXED = {
+    "classe": {"Azioni": P["indigo"], "Obbligazioni": P["amber"], "Altro": P["slate"]},
+    "geografia": {"Europa": P["sky"], "Italia": P["green"], "America": P["coral"], "Asia/Pacifico": P["gold"], "Globale": P["slate"]},
+    "strumento": {"Exchange Traded Fund": P["indigo"], "Obbligazione": P["amber"], "Azione": P["teal"], "Fondo Azionario": P["sky"]},
+    "emittente": {"Governativi": P["amber"], "Societarie (corporate)": P["pink"], "Obbligazioni miste": P["brown"],
+                  "Azioni diversificate (fondi/ETF)": P["indigo"], "Banche": P["sky"], "Utilities": P["lime"], "Energia": P["coral"],
+                  "Consumi": P["magenta"], "Altre azioni singole": P["slate"]},
+    "gestore": {},
+}
 RISK = {"1": "#a8d8cf", "2": "#7cc7b8", "3": "#d9e6a0", "4": "#fbeeb8", "5": "#f8c99a", "6": "#ee9fa3", "7": "#b3779f"}
-CYCLE = ["#5b6ef5", "#e9a45c", "#4f9d99", "#d9778f", "#8a5fb0", "#c9a227", "#6b8fd6", "#9bb85a", "#c97b4a", "#7a8699",
-         "#b3779f", "#3f8f6b"]
+CYCLE = [P[k] for k in ("indigo", "amber", "teal", "pink", "sky", "green", "coral", "gold", "magenta", "lime", "brown", "slate")]
 
 
-def colors(labels) -> dict[str, str]:
-    out, i = {}, 0
+def _tint(hex_: str, f: float) -> str:
+    """Schiarisce un colore (f in 0..1) per quando le etichette superano la palette: resta distinguibile, mai identico."""
+    c = [int(hex_[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (255 - x) * f) for x in c)
+
+
+def colors(labels, dim: str | None = None) -> dict[str, str]:
+    """Colore di ogni etichetta: fisso per (dimensione, etichetta); le altre prendono il primo colore del ciclo non ancora usato nel grafico.
+    Nello stesso grafico due etichette non hanno mai lo stesso colore (se la palette finisce, si usa una tinta più chiara)."""
+    labels = list(labels)
+    fixed = {**COMMON, **FIXED.get(dim or "", {})}
+    out: dict[str, str] = {}
+    used: set[str] = set()
     for lab in labels:
-        if lab in FIXED:
-            out[lab] = FIXED[lab]
-        elif str(lab) in RISK:
-            out[lab] = RISK[str(lab)]
+        c = RISK.get(str(lab)) if dim == "rischio" else fixed.get(lab)
+        if c and c not in used:
+            out[lab] = c
+            used.add(c)
+    free = [c for c in CYCLE if c not in used and c not in {v for v in fixed.values() if v not in used}]
+    spare = [c for c in CYCLE if c not in used]
+    lap = 0
+    for lab in labels:
+        if lab in out:
+            continue
+        if free:
+            c = free.pop(0)
         else:
-            out[lab] = CYCLE[i % len(CYCLE)]
-            i += 1
+            lap += 1
+            c = _tint(CYCLE[(lap - 1) % len(CYCLE)], min(0.25 + 0.2 * ((lap - 1) // len(CYCLE)), 0.7))
+        out[lab] = c
+        used.add(c)
     return out
 
 
@@ -42,12 +70,15 @@ def value_chart(ts: pd.DataFrame) -> go.Figure:
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=ts.index, y=ts["titoli"], name="Titoli", mode="lines", stackgroup="v", line=dict(width=0),
                              fillcolor="rgba(91,110,245,.55)", hovertemplate="%{y:,.0f} €<extra>Titoli</extra>"))
-    fig.add_trace(go.Scatter(x=ts.index, y=ts["liquidita"].clip(lower=0), name="Liquidità", mode="lines", stackgroup="v",
+    fig.add_trace(go.Scatter(x=ts.index, y=ts["liquidita"], name="Liquidità", mode="lines", stackgroup="v",
                              line=dict(width=0), fillcolor="rgba(180,186,197,.55)", hovertemplate="%{y:,.0f} €<extra>Liquidità</extra>"))
-    fig.add_trace(go.Scatter(x=ts.index, y=ts["pensione"].clip(lower=0), name="Fondo pensione", mode="lines", stackgroup="v",
+    fig.add_trace(go.Scatter(x=ts.index, y=ts["pensione"], name="Fondo pensione", mode="lines", stackgroup="v",
                              line=dict(width=0), fillcolor="rgba(138,95,176,.5)", hovertemplate="%{y:,.0f} €<extra>Fondo pensione</extra>"))
-    fig.add_trace(go.Scatter(x=ts.index, y=ts["versato"], name="Versato netto", mode="lines", line=dict(width=2, color="#111827", shape="hv"),
-                             hovertemplate="%{y:,.0f} €<extra>Versato netto</extra>"))
+    fig.add_trace(go.Scatter(x=ts.index, y=ts["valore"], name="Valore totale", mode="lines", line=dict(width=1.2, color="#3b4bc0"),
+                             hovertemplate="%{y:,.0f} €<extra>Valore totale</extra>"))
+    fig.add_trace(go.Scatter(x=ts.index, y=ts["versato"], name="Soldi messi (versato netto)", mode="lines", line=dict(width=2, color="#111827", shape="hv"),
+                             customdata=(ts["valore"] - ts["versato"]).to_numpy(),
+                             hovertemplate="%{y:,.0f} € messi · utile finora %{customdata:+,.0f} €<extra>Versato netto</extra>"))
     return _layout(fig, yaxis=dict(ticksuffix=" €", tickformat=",.0f", **GRID), xaxis=dict(**GRID))
 
 
@@ -67,9 +98,9 @@ def twr_chart(tw: pd.Series, dd: pd.Series) -> go.Figure:
     return _layout(fig, 420, showlegend=False)
 
 
-def stack_chart(e: pd.DataFrame, pct: bool) -> go.Figure:
+def stack_chart(e: pd.DataFrame, pct: bool, dim: str | None = None) -> go.Figure:
     """Composizione nel tempo: euro oppure % del totale."""
-    col = colors(e.columns)
+    col = colors(e.columns, dim)
     fig = go.Figure()
     base = e.sum(axis=1).where(lambda s: s > 0)
     for k in e.columns:
@@ -80,9 +111,9 @@ def stack_chart(e: pd.DataFrame, pct: bool) -> go.Figure:
                                          range=[0, 100] if pct else None, **GRID), xaxis=dict(**GRID))
 
 
-def donut(now: pd.Series, title: str = "") -> go.Figure:
+def donut(now: pd.Series, title: str = "", dim: str | None = None) -> go.Figure:
     now = now[now > 0.5].sort_values(ascending=False)
-    col = colors(now.index)
+    col = colors(now.index, dim)
     fig = go.Figure(go.Pie(labels=[str(k) for k in now.index], values=now.values, hole=0.58, sort=False, direction="clockwise",
                            marker=dict(colors=[col[k] for k in now.index], line=dict(color="#fff", width=2)),
                            texttemplate="%{percent:.1%}", textfont=dict(size=12), insidetextorientation="horizontal",
@@ -106,7 +137,7 @@ def yearly_chart(y: pd.DataFrame) -> go.Figure:
     fig.add_trace(go.Bar(x=y.index, y=y["plusvalenza"], name="Plusvalenza (valore − versato)",
                          marker_color=[T.LV[2][0] if v >= 0 else T.LV[-2][0] for v in y["plusvalenza"]],
                          hovertemplate="%{y:,.0f} €<extra>Plusvalenza</extra>"))
-    fig.add_trace(go.Bar(x=y.index, y=y["incassi"], name="Cedole e dividendi incassati", marker_color="#e9a45c",
+    fig.add_trace(go.Bar(x=y.index, y=y["incassi"], name="Cedole e dividendi incassati", marker_color=T.PAL["amber"],
                          hovertemplate="%{y:,.0f} €<extra>Incassi</extra>"))
     fig.update_layout(barmode="group", bargap=0.25)
     return _layout(fig, 320, yaxis=dict(ticksuffix=" €", tickformat=",.0f", **GRID), xaxis=dict(type="category", **GRID))

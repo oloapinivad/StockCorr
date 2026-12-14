@@ -268,6 +268,31 @@ def project(value: float, monthly: float, annual_rate: float, years: int) -> pd.
     return pd.Series(out, index=pd.date_range(pd.Timestamp.today().normalize(), periods=len(out), freq="MS"))
 
 
+def window_averages(ts: pd.DataFrame, twr: pd.Series, years: int | None, start: pd.Timestamp) -> tuple[float | None, float, float] | None:
+    """Medie storiche su una finestra: (rendimento annuo TWR, versamento netto mensile, anni effettivi). `years` None = tutta la storia utile
+    (da `start`). None se la storia non copre la finestra richiesta."""
+    end = ts.index[-1]
+    t0 = start if years is None else end - pd.DateOffset(years=years)
+    if t0 < start - pd.Timedelta(days=7):
+        return None
+    yrs = (end - t0).days / 365.25
+    if yrs < 0.5:
+        return None
+    a = twr.loc[:t0]
+    base = float(a.iloc[-1]) if len(a) else float(twr.iloc[0])
+    cagr = float((float(twr.iloc[-1]) / base) ** (1 / yrs) - 1)
+    ref = ts.loc[ts.index <= t0, "versato"]
+    flow = float(ts["versato"].iloc[-1] - (ref.iloc[-1] if len(ref) else ts["versato"].iloc[0]))
+    return cagr, flow / (12 * yrs), yrs
+
+
+def avg_monthly_contribution_since(ts: pd.DataFrame, start: pd.Timestamp) -> float:
+    """Versamento netto medio al mese su tutta la storia utile (da `start`, il giorno in cui il valore supera i 5.000 €, come il TWR)."""
+    ref = ts.loc[ts.index <= start, "versato"]
+    months = (ts.index[-1] - start).days / 30.4375
+    return float((ts["versato"].iloc[-1] - (ref.iloc[-1] if len(ref) else ts["versato"].iloc[0])) / months) if months >= 1 else 0.0
+
+
 def avg_monthly_contribution(ts: pd.DataFrame, months: int = 12) -> float:
     last = ts["versato"].iloc[-1]
     d = ts.index[-1] - pd.DateOffset(months=months)

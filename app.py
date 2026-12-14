@@ -27,7 +27,7 @@ from ui import components as C
 from ui import theme as T
 from ui import optimize_page, recap_page, search_page
 
-st.set_page_config(page_title="StockCorr", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="StockCorr", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 T.inject()
 
 
@@ -79,57 +79,76 @@ def find(q: str):
     return ticker, best, [(c.symbol, c.exchange, c.name) for c in cands]
 
 
-# ------------------------------------------------------------ barra laterale
+# ------------------------------------------------------------ impostazioni di analisi
+# Niente barra laterale: le impostazioni stanno nel riquadro «Impostazioni di analisi» della pagina «Cerca un titolo». I valori vivono in
+# st.session_state (chiavi dei widget) e vengono riapplicati a `cfg` a ogni esecuzione, così valgono anche nelle altre pagine.
 
 cfg = load_config()
 if "refresh" not in st.session_state:
     st.session_state.refresh = 0
 
-with st.sidebar:
-    st.header("Impostazioni")
-    if is_example():
-        st.info("Stai usando un **portafoglio di esempio**. Inserisci il tuo nella pagina «Il mio portafoglio».", icon="ℹ️")
-    conf = st.segmented_control("Prudenza dei test statistici", ["99%", "95%"], default="99%", key="conf",
-                                help="Livello di confidenza dei test di significatività. 99% = più prudente: una "
-                                     "correlazione conta solo se ha meno dell'1% di probabilità di essere casuale.") or "99%"
-    cfg.alpha = 0.01 if conf == "99%" else 0.05
-    cfg.add_weights = [0.05]   # indicatore fisso: effetto sulla volatilità con il 5% in portafoglio
+SETTING_KEYS = {"redundancy_threshold": "p_red", "require_spearman": "p_rob", "min_history_weeks": "p_min",
+                "window_2y_weeks": "p_2y", "window_6m_days": "p_6m", "rolling_weeks": "p_roll"}
+CFG_DEFAULTS = {attr: getattr(cfg, attr) for attr in SETTING_KEYS}            # default di config.yaml
+if st.session_state.pop("reset_params", False):
+    for k in [*SETTING_KEYS.values(), "conf"]:
+        st.session_state.pop(k, None)
+for k in [*SETTING_KEYS.values(), "conf"]:
+    if k in st.session_state:
+        st.session_state[k] = st.session_state[k]               # i widget non mostrati in questa pagina non perdono il valore
+for attr, k in SETTING_KEYS.items():
+    if k in st.session_state:
+        setattr(cfg, attr, st.session_state[k])
+cfg.alpha = 0.01 if st.session_state.get("conf", "99%") == "99%" else 0.05
+cfg.add_weights = [0.05]   # indicatore fisso: effetto sulla volatilità con il 5% in portafoglio
 
-    # parametri di analisi: i default vengono da config.yaml, qui si possono variare per la sessione
-    defaults = {"p_red": cfg.redundancy_threshold, "p_min": cfg.min_history_weeks, "p_2y": cfg.window_2y_weeks,
-                "p_6m": cfg.window_6m_days, "p_roll": cfg.rolling_weeks, "p_rob": cfg.require_spearman}
-    if st.session_state.pop("reset_params", False):
-        for k in defaults:
-            st.session_state.pop(k, None)
-    with st.expander("Parametri di analisi"):
-        cfg.redundancy_threshold = st.number_input(
-            "Soglia di ridondanza (correlazione)", 0.30, 0.99, cfg.redundancy_threshold, 0.01, key="p_red",
+
+def analysis_settings() -> None:
+    """Riquadro chiuso con la prudenza dei test e i parametri di analisi (valgono per la sessione; i default sono in config.yaml)."""
+    with st.expander("Impostazioni di analisi"):
+        conf = st.segmented_control("Prudenza dei test statistici", ["99%", "95%"], default="99%", key="conf",
+                                    help="Livello di confidenza dei test di significatività. 99% = più prudente: una "
+                                         "correlazione conta solo se ha meno dell'1% di probabilità di essere casuale.") or "99%"
+        cfg.alpha = 0.01 if conf == "99%" else 0.05
+        c1, c2, c3 = st.columns(3)
+        cfg.redundancy_threshold = c1.number_input(
+            "Soglia di ridondanza (correlazione)", 0.30, 0.99, CFG_DEFAULTS["redundancy_threshold"], 0.01, key="p_red",
             help=G.TERMS["redundancy"].short)
-        cfg.require_spearman = st.checkbox(
-            "Richiedi conferma con Spearman", value=defaults["p_rob"], key="p_rob",
-            help="Un titolo è candidato solo se anche la correlazione di Spearman (sui ranghi) supera la soglia.")
-        cfg.min_history_weeks = st.number_input(
-            "Storia minima (settimane)", 10, 520, defaults["p_min"], 1, key="p_min",
+        cfg.min_history_weeks = c2.number_input(
+            "Storia minima (settimane)", 10, 520, CFG_DEFAULTS["min_history_weeks"], 1, key="p_min",
             help="Sotto questa soglia il titolo non viene valutato.")
-        cfg.window_2y_weeks = st.number_input(
-            "Finestra lunga (settimane)", 26, 520, defaults["p_2y"], 1, key="p_2y",
-            help="Colonna «Ultimi 2 anni»: rendimenti settimanali.")
-        cfg.window_6m_days = st.number_input(
-            "Finestra breve (sedute)", 30, 504, defaults["p_6m"], 1, key="p_6m",
-            help="Colonna «Ultimi 6 mesi»: rendimenti giornalieri.")
-        cfg.rolling_weeks = st.number_input(
-            "Correlazione mobile (settimane)", 8, 156, defaults["p_roll"], 1, key="p_roll",
+        cfg.rolling_weeks = c3.number_input(
+            "Correlazione mobile (settimane)", 8, 156, CFG_DEFAULTS["rolling_weeks"], 1, key="p_roll",
             help=G.TERMS["rolling"].short)
+        c4, c5, c6 = st.columns(3)
+        cfg.window_2y_weeks = c4.number_input(
+            "Finestra lunga (settimane)", 26, 520, CFG_DEFAULTS["window_2y_weeks"], 1, key="p_2y",
+            help="Colonna «Ultimi 2 anni»: rendimenti settimanali.")
+        cfg.window_6m_days = c5.number_input(
+            "Finestra breve (sedute)", 30, 504, CFG_DEFAULTS["window_6m_days"], 1, key="p_6m",
+            help="Colonna «Ultimi 6 mesi»: rendimenti giornalieri.")
+        cfg.require_spearman = c6.checkbox(
+            "Richiedi conferma con Spearman", value=CFG_DEFAULTS["require_spearman"], key="p_rob",
+            help="Un titolo è candidato solo se anche la correlazione di Spearman (sui ranghi) supera la soglia.")
         if st.button("Ripristina i default"):
             st.session_state.reset_params = True
             st.rerun()
         st.caption("I default sono in config.yaml. Le scelte qui valgono solo per questa sessione.")
-    if st.button("Riscarica tutti i prezzi", width="stretch"):
-        st.session_state.refresh += 1
-        st.cache_data.clear()
-    st.caption("Riferimenti: " + ", ".join(r.key for r in cfg.references))
-    if cfg.pp_file:
-        st.caption(f"File Portfolio Performance: {'trovato' if cfg.pp_file.exists() else 'NON trovato'}")
+
+
+def data_box() -> None:
+    """Stato dei dati (portafoglio di esempio, file di Portfolio Performance, riferimenti) e ricarica dei prezzi: in «Il mio portafoglio»."""
+    with C.box():
+        C.section("Dati e prezzi", None, "Da dove arrivano i dati e come aggiornarli")
+        if is_example():
+            st.info("Stai usando un **portafoglio di esempio**: inserisci il tuo qui sotto.", icon="ℹ️")
+        c1, c2 = st.columns([1, 2.4], vertical_alignment="center")
+        if c1.button("Riscarica tutti i prezzi", width="stretch"):
+            st.session_state.refresh += 1
+            st.cache_data.clear()
+        c2.markdown("<div class='kpi-s'>"
+                    + (f"File Portfolio Performance: <b>{'trovato' if cfg.pp_file.exists() else 'NON trovato'}</b> · " if cfg.pp_file else "")
+                    + "Riferimenti: " + ", ".join(r.key for r in cfg.references) + "</div>", unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------ pagina: valuta un titolo
@@ -430,7 +449,7 @@ def tab_compare(reports):
         row["Δ vol. portafoglio"] = f"{e.delta * 100:+.2f} ({e.weight:.0%})" if e else "–"
         rows.append(row)
     with C.box():
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.dataframe(C.zebra(pd.DataFrame(rows)), hide_index=True, width="stretch")
         st.caption("° = non significativa. Δ vol. = variazione della volatilità annua del portafoglio (ultimi 2 anni).")
 
 
@@ -498,6 +517,7 @@ def page_evaluate():
     C.page_title("Cerca un titolo",
                  "Trova candidati per categoria, oppure inserisci un ISIN: ti diciamo se ha senso aggiungerlo al tuo portafoglio, "
                  "e perché. Prima il giudizio, poi i dettagli.")
+    analysis_settings()
     search_page.finder_box([p.isin for p in load_config().portfolio if p.isin])
     with C.box():
         hist = history.load()
@@ -707,7 +727,7 @@ def fund_card(name: str, isin: str | None, ticker: str | None, refresh: bool = F
             st.markdown("<div class='kpi-s'>" + " · ".join(meta) + "</div>", unsafe_allow_html=True)
             cols = st.columns(3)
             for col, key, tit, color in ((cols[0], "top", "Prime 5 partecipazioni", T.ACCENT),
-                                         (cols[1], "paesi", "Paesi", "#4f9d99"), (cols[2], "settori", "Settori", "#e9a45c")):
+                                         (cols[1], "paesi", "Paesi", T.PAL["teal"]), (cols[2], "settori", "Settori", T.PAL["amber"])):
                 col.markdown(f"<div class='sec-s' style='margin:6px 0 0'>{tit}</div>", unsafe_allow_html=True)
                 col.plotly_chart(charts.share_bars(info[key][:5 if key == 'top' else 6], color), width="stretch",
                                  key=f"cmp_{key}_{name}_{int(boxed)}", config={"displayModeBar": False})
@@ -859,10 +879,10 @@ def portfolio_analysis(sections: tuple, show_period: bool = True) -> None:
                     C.insight(G.read_risk(k, r["peso"], r["quota"]))
                 with st.expander("Tabella completa"):
                     t = risk.table.sort_values("quota", ascending=False)
-                    st.dataframe(pd.DataFrame({
+                    st.dataframe(C.zebra(pd.DataFrame({
                         "Posizione": t.index, "Peso %": t["peso"].round(1), "Quota di rischio %": t["quota"].round(1),
                         "Rischio/peso": t["rapporto"].round(2), "Beta verso portafoglio": t["beta_port"].round(2),
-                        "Volatilità annua": (t["vol"] * 100).round(1)}), hide_index=True, width="stretch")
+                        "Volatilità annua": (t["vol"] * 100).round(1)})), hide_index=True, width="stretch")
 
     if "sovrapposizioni" in sections:
         with C.box():
@@ -883,16 +903,16 @@ def portfolio_analysis(sections: tuple, show_period: bool = True) -> None:
                          "Robusta": "sì" if x.robust(cfg.redundancy_threshold) else "solo Pearson", "Settimane": x.n,
                          "Vol. portafoglio": (f"{x.vol_before:.2%} → {x.vol_after:.2%} ({x.delta * 100:+.2f} punti)"
                                               if x.delta is not None else "–")} for x in sugg]
-                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                st.dataframe(C.zebra(pd.DataFrame(rows)), hide_index=True, width="stretch")
                 st.caption("Vol. portafoglio = volatilità annua se il peso del candidato passa alla posizione che resta "
                            "(rendimenti settimanali, stesso periodo). «solo Pearson» = il valore sui ranghi è sotto soglia.")
             if pairs:
                 with st.expander(f"Tutte le coppie sopra soglia ({len(pairs)})"):
-                    st.dataframe(pd.DataFrame([{"A": f"{p.a} ({wts[p.a]:.1f}%)", "B": f"{p.b} ({wts[p.b]:.1f}%)",
+                    st.dataframe(C.zebra(pd.DataFrame([{"A": f"{p.a} ({wts[p.a]:.1f}%)", "B": f"{p.b} ({wts[p.b]:.1f}%)",
                                                 "Correlazione": f"{p.r:+.2f}",
                                                 "Spearman": f"{p.rho:+.2f}" if p.rho is not None else "–",
                                                 "Robusta": "sì" if p.robust(cfg.redundancy_threshold) else "solo Pearson",
-                                                "Settimane": p.n} for p in pairs]), hide_index=True, width="stretch")
+                                                "Settimane": p.n} for p in pairs])), hide_index=True, width="stretch")
 
     if "esg" in sections:
         with C.box():
@@ -954,6 +974,7 @@ def page_setup():
                  "Inserisci le tue posizioni: l'app costruisce il portafoglio con questi pesi e giudica ogni nuovo titolo "
                  "rispetto a lui. I dati restano sul tuo computer.")
     pp_ok = cfg.pp_file is not None and cfg.pp_file.exists()
+    data_box()
 
     def _set_src():
         set_portfolio_source("pp" if st.session_state.pf_src.startswith("Portfolio") else "manuale")
@@ -973,8 +994,8 @@ def page_setup():
         with C.box():
             C.section("Posizioni lette da Portfolio Performance", None,
                       "Nessuna modifica da fare qui: cambiano quando cambia il file. I pesi sono sul valore dei titoli (liquidità e fondo pensione esclusi).")
-            st.dataframe(pd.DataFrame([{"Posizione": p.name, "ISIN": p.isin, "Peso %": round(p.weight, 2), "Classe": p.asset_class}
-                                       for p in cfg.portfolio]), hide_index=True, width="stretch")
+            st.dataframe(C.zebra(pd.DataFrame([{"Posizione": p.name, "ISIN": p.isin, "Peso %": round(p.weight, 2), "Classe": p.asset_class}
+                                       for p in cfg.portfolio])), hide_index=True, width="stretch")
             st.caption(f"{len(cfg.portfolio)} posizioni · file: {cfg.pp_file}")
         return
     if is_example():

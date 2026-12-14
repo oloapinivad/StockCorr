@@ -791,21 +791,28 @@ def stability(U: Universe, P: Params, n: int = 60, seed: int = 0, block: int = 4
     return out
 
 
-def alternatives(U: Universe, S: pd.DataFrame, R: Result, nobuy=(), floor: float = 0.8, top: int = 3) -> dict[str, list[tuple[str, float]]]:
-    """Per ogni acquisto con confidenza non alta (comprato in meno di `floor` delle prove di `S`, quindi media o bassa) fino a `top` alternative: strumenti della
-    stessa classe, acquistabili, non già in proposta, che le prove comprano almeno qualche volta. Solo con confidenza alta (>= `floor`) non si propone nulla.
-    Ordine: quota di prove, poi correlazione con l'originale. {chiave: [(alternativa, quota prove), ...]}. `S` può venire da un universo più largo (altri candidati)."""
-    dom = U.meta[list(KLASS)].idxmax(axis=1)
+def alternatives(U: Universe, P: Params, R: Result, S: pd.DataFrame, floor: float = 0.8, top: int = 3) -> dict[str, dict]:
+    """Per ogni acquisto con confidenza non alta (comprato in meno di `floor` delle prove di `S`) cerca le alternative VERE: rilancia l'ottimizzazione
+    con quel titolo non acquistabile (`nobuy`) e con tutti i candidati ammessi, e guarda dove va il denaro in più rispetto alla proposta `R`.
+    Una sola serie di prove (`S`, per la confidenza); le alternative vengono dal ricalcolo deterministico, non da un secondo campionamento.
+    {chiave: {"items": [(alternativa, euro in più), ...], "vol": (prima, dopo), "overlap": (prima, dopo)}} con prima = proposta, dopo = senza il titolo."""
     big = R.trades["var_euro"] >= 0.005 * U.total                 # solo acquisti veri, non gli spiccioli
-    bought = set(R.trades.index[big])
     out = {}
-    for k in bought:
+    thr = max(P.min_eur, 0.005 * U.total)
+    base_m = metrics(U, R.w)
+    for k in R.trades.index[big]:
         if k == CASH_KEY or k not in S.index or S.loc[k, "p_compra"] >= floor:
             continue
-        p0 = float(S.loc[k, "p_compra"])
-        pool = [j for j in S.index if j not in bought and j != CASH_KEY and j not in nobuy and dom[j] == dom[k] and U.meta.loc[j, "tipo"] != "riferimento" and S.loc[j, "p_compra"] > 0]
-        pool.sort(key=lambda x: (-round(float(S.loc[x, "p_compra"]), 2), -float(U.corr.loc[k, x])))
-        n = top
-        if pool:
-            out[k] = [(j, float(S.loc[j, "p_compra"])) for j in pool[:n]]
+        try:
+            R2 = optimize(U, replace(P, candidates=None, nobuy=tuple(P.nobuy) + (k,)))
+        except Exception:
+            continue
+        if not R2.ok:
+            continue
+        delta = (R2.w - R.w.reindex(R2.w.index).fillna(0.0)) * U.total
+        delta = delta.drop([x for x in (k, CASH_KEY) if x in delta.index])
+        items = [(j, float(v)) for j, v in delta[delta >= thr].sort_values(ascending=False).items() if U.meta.loc[j, "tipo"] != "riferimento"][:top]
+        if items:
+            m2 = metrics(U, R2.w)
+            out[k] = {"items": items, "vol": (base_m["vol"], m2["vol"]), "overlap": (base_m["overlap"], m2["overlap"])}
     return out

@@ -134,7 +134,7 @@ python -m corrtool IE00BJ5JNZ06 --ticker CBUF.DE   # forza la quotazione
 |---|---|
 | «Non riesco a caricare i prezzi…» | niente internet, oppure un ticker non esiste più: controllalo in «Il mio portafoglio» |
 | «Nessuna quotazione trovata» | Yahoo non conosce l'ISIN: scrivi direttamente il ticker (es. `IEAG.MI`) |
-| Dati vecchi | premi «Riscarica tutti i prezzi» nella barra laterale (la cache dura 20 ore) |
+| Dati vecchi | premi «Riscarica tutti i prezzi» in «Il mio portafoglio» (la cache dura 20 ore) |
 | Il titolo non viene valutato | meno di 52 settimane di storia |
 | «già nel tuo portafoglio» | è una tua posizione: usa «Valuta a ritroso», che la confronta con il portafoglio senza di lei |
 

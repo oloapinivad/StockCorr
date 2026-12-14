@@ -97,7 +97,7 @@ def risk_bars(table: pd.DataFrame, groups: dict[str, str]) -> go.Figure:
     return fig
 
 
-PERF_COL = {"Titolo": T.ACCENT, "Portafoglio": "#111827", "ACWI": "#e9a45c", "Euro Aggregate": "#4f9d99", "Liquidità": "#a3a8b3"}
+PERF_COL = {"Titolo": T.ACCENT, "Portafoglio": "#111827", "ACWI": T.PAL["sky"], "Euro Aggregate": T.PAL["amber"], "Liquidità": T.PAL["grey"]}
 
 
 def perf_chart(rb: pd.DataFrame) -> go.Figure:

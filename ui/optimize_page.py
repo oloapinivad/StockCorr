@@ -18,7 +18,7 @@ from . import recap_charts as RC
 from . import theme as T
 from .recap_page import eur, pct
 
-CLASS_COL = {"azioni": "#5b6ef5", "obbligazioni": "#e9a45c", "monetario": "#4f9d99", "altro": "#c9a227"}
+CLASS_COL = {"azioni": T.PAL["indigo"], "obbligazioni": T.PAL["amber"], "monetario": T.PAL["teal"], "altro": T.PAL["gold"]}
 CLASS_LAB = {"azioni": "Azioni", "obbligazioni": "Obbligazioni", "monetario": "Liquidità e monetario", "altro": "Oro e materie prime"}
 ESG_LAB = {O.ESG_OK: "ESG ok", O.ESG_NO: "non ESG", O.ESG_NEUTRAL: "neutro (BTP, oro, liquidità)", O.ESG_UNK: "non valutato"}
 
@@ -134,9 +134,12 @@ def _trades_html(U, mv, WHY, ST, ALT) -> list:
         tag = " <span class='cf' style='background:#efe5f7;color:#5b3a8a'>NUOVO</span>" if new else ""
         alt = ""
         if k in ALT:
-            lst = "; ".join(f"<b>{_h.escape(names[j])}</b> ({pj:.0%} delle prove)" for j, pj in ALT[k])
+            a = ALT[k]
+            lst = "; ".join(f"<b>{_h.escape(names[j])}</b> (+{eur(v)})" for j, v in a["items"])
             low = share < 0.5
-            alt = (f"<div class='alt'>💡 {'Confidenza bassa: altri titoli possibili della stessa classe' if low else 'Confidenza media: alternative della stessa classe'} · {lst}.</div>")
+            (v0, v1), (o0, o1) = a["vol"], a["overlap"]
+            eff = f" Senza questo titolo: volatilità {v0:.1%} → {v1:.1%}, sovrapposizione {o0:.2f} → {o1:.2f}.".replace(".", ",")
+            alt = (f"<div class='alt'>💡 {'Confidenza bassa' if low else 'Confidenza media'}: se non lo compri, il calcolo investe invece in · {lst}.{eff}</div>")
         return (f"<div class='tg {'new' if new else 'buy' if buy else 'sell'}'>"
                 f"<div><div class='nm'>{verb} · {_h.escape(what)}{tag}</div><div class='sub'>{_h.escape(isin)} {_h.escape(ESG_LAB.get(r.esg, r.esg))}</div></div>"
                 f"<div class='amt'>{'+' if buy else '−'}{eur(abs(r.var_euro))}</div><div>{bars}</div><div>{conf}</div>"
@@ -397,27 +400,21 @@ def render(cfg, opener=None) -> None:
                 with st.spinner("Verifico la solidità delle operazioni su 30 versioni della storia..."):
                     st.session_state["iv_stab"] = (sig_, O.stability(U, P, n=30))
             ST = st.session_state["iv_stab"][1]
-            ALT = O.alternatives(U, ST, R, P.nobuy)
-            if any(k in ST.index and ST.loc[k, "p_compra"] < 0.8 for k in mv.index[mv["var_euro"] > 0] if k != O.CASH_KEY):
-                # confidenza non alta (media o bassa): cerca anche tra tutti gli strumenti nuovi disponibili, non solo quelli attivati
-                sig2 = ("wide", sig_)
-                if st.session_state.get("iv_stab_wide", (None,))[0] != sig2:
-                    with st.spinner("Cerco alternative tra tutti i candidati..."):
-                        st.session_state["iv_stab_wide"] = (sig2, O.stability(U, replace(P, candidates=None), n=30))
-                ALT = O.alternatives(U, st.session_state["iv_stab_wide"][1], R, P.nobuy)
+            with st.spinner("Cerco alternative ai titoli con confidenza non alta..."):
+                ALT = O.alternatives(U, P, R, ST)
             st.markdown(_CSS + "<style>[class*='st-key-insp_'] button{margin-top:-14px;padding:0 4px;min-height:1.4rem;font-size:.82rem;color:#3b4bc0}</style>", unsafe_allow_html=True)
             for kind, html_, k in _trades_html(U, mv, WHY, ST, ALT):
                 st.markdown(html_, unsafe_allow_html=True)
                 if kind == "c" and k != O.CASH_KEY and opener is not None:
-                    cs = st.columns([1] + [1.2] * len(ALT.get(k, [])))
+                    cs = st.columns([1] + [1.2] * len(ALT.get(k, {}).get("items", [])))
                     if cs[0].button("🔍 Apri la scheda del titolo", key=f"insp_{k}", type="tertiary"):
                         opener(U.meta.loc[k, "isin"], U.meta.loc[k, "name"])
-                    for n_, (j, _p) in enumerate(ALT.get(k, [])):
+                    for n_, (j, _p) in enumerate(ALT.get(k, {}).get("items", [])):
                         if cs[n_ + 1].button(f"🔍 Alternativa: {U.meta['name'][j][:28]}", key=f"insp_alt_{k}_{n_}", type="tertiary"):
                             opener(U.meta.loc[j, "isin"], U.meta.loc[j, "name"])
             st.caption(f"Confidenza = in quante delle {ST.attrs.get('n', 0)} versioni ricampionate della storia (settimane a blocchi di 4) il calcolo propone la stessa direzione: "
                        "alta ≥ 80%, media 50-79%, bassa < 50%. Non è una probabilità di guadagno: dice quanto la proposta dipende dal periodo scelto. "
-                       "Se la confidenza non è alta (media o bassa) si indicano sempre fino a tre alternative della stessa classe, cercate anche tra i candidati non attivati; con confidenza alta non si propone nulla.")
+                       "Se la confidenza non è alta (media o bassa) si indicano le alternative: il calcolo viene rifatto escludendo quel titolo, con tutti i candidati ammessi, e si mostra dove va il denaro; con confidenza alta non si propone nulla.")
             with st.expander("Schema delle motivazioni"):
                 st.markdown("\n".join(f"- **{k}**: {v}" for k, v in O.REASONS.items()) +
                             "\n\nSono spiegazioni dei numeri (correlazioni, rischio, scenari, costi), non previsioni di rendimento.")

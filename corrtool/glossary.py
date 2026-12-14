@@ -235,8 +235,9 @@ TERMS: dict[str, Term] = {
     "versato": Term(
         "Versato netto e utile",
         "Quanto hai messo dentro (versamenti meno prelievi) e quanto vale oggi.",
-        "Versato = depositi meno prelievi dal conto. Utile = valore attuale − versato: comprende plusvalenze, cedole e dividendi, "
-        "al netto delle imposte registrate.",
+        "Versato = valore del portafoglio alla data di inizio dell'analisi (di default 01/01/2022; prima i dati di PP non sono considerati) "
+        "+ depositi − prelievi da quel giorno: NON sono tutti i soldi messi da sempre, perché il valore iniziale contiene già i guadagni "
+        "precedenti. Utile = valore attuale − versato: guadagno maturato dalla data di inizio (plusvalenze, cedole, dividendi, al netto delle imposte registrate).",
         "Se la linea del valore sta sopra quella del versato, il portafoglio ha guadagnato. La distanza è l'utile in euro.",
         "Si basa sui movimenti registrati in Portfolio Performance: se un versamento manca o ha la data sbagliata, versato e liquidità ne risentono.",
     ),

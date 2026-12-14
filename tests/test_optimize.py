@@ -386,12 +386,11 @@ def test_stability_and_alternatives():
     S = O.stability(U, P, n=8)
     assert S.attrs["n"] >= 1 and {"p_compra", "p_vende", "mediana"} <= set(S.columns)
     assert ((S.p_compra >= 0) & (S.p_compra <= 1)).all()
-    A = O.alternatives(U, S, R)
-    dom = U.meta[list(O.KLASS)].idxmax(axis=1)
-    for k, alts in A.items():                                     # ogni alternativa è della stessa classe, non in proposta e più robusta
-        assert S.loc[k, "p_compra"] < 0.8 and len(alts) <= 3          # solo se la confidenza non è alta
-        for j, p in alts:
-            assert dom[k] == dom[j] and j != k
+    A = O.alternatives(U, P, R, S)
+    for k, a in A.items():                                        # solo con confidenza non alta; l'alternativa non è il titolo escluso
+        assert S.loc[k, "p_compra"] < 0.8 and 0 < len(a["items"]) <= 3
+        for j, euro in a["items"]:
+            assert j != k and euro > 0
 
 
 def test_nobuy_instrument_never_increases():
