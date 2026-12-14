@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import plotly.graph_objects as go
 import streamlit as st
@@ -29,7 +30,7 @@ def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, c
 
 
 SETTINGS = DATA / "interventi.yaml"
-_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_narrow", "iv_unk", "iv_esg_no",
+_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_narrow", "iv_usd", "iv_step", "iv_unk", "iv_esg_no",
          *[f"iv_p{i}" for i in range(5)]]
 _SAVED: dict = {}
 
@@ -55,6 +56,7 @@ def _save_settings(U) -> None:
     cur = {k: (list(st.session_state[k]) if isinstance(st.session_state.get(k), tuple) else st.session_state.get(k)) for k in _KEYS if k in st.session_state}
     isin = U.meta["isin"]
     cur["locked_isin"] = [isin[k] for k in st.session_state.get("iv_locked", []) if k in isin.index and isin[k]]
+    cur["nobuy_isin"] = [isin[k] for k in st.session_state.get("iv_nobuy", []) if k in isin.index and isin[k]]
     cur["use_isin"] = [isin[k] for k in st.session_state.get("iv_use", []) if k in isin.index and isin[k]]
     cur["seen_isin"] = sorted(i for k, i in isin.items() if i and not U.meta.loc[k, "held"])       # candidati già visti: quelli nuovi partono attivi
     if cur != st.session_state.get("_iv_saved"):
@@ -67,11 +69,12 @@ def _save_settings(U) -> None:
 
 def _reset(m0: dict) -> None:
     """Torna al portafoglio attuale: stessa quota azionaria, stessa esposizione AI, il calcolo riduce solo sovrapposizione e rischio negli scenari."""
-    for k in ("iv_locked", "iv_use"):                           # posizioni da non vendere e strumenti nuovi tornano ai default
+    for k in ("iv_locked", "iv_use", "iv_nobuy"):                           # posizioni da non vendere e strumenti nuovi tornano ai default
         st.session_state.pop(k, None)
     _SAVED.pop("locked_isin", None)
+    _SAVED.pop("nobuy_isin", None)
     _SAVED.pop("use_isin", None)
-    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_narrow=5, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_narrow=5, iv_usd=10, iv_step=5, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
                             iv_mon=(0, math.ceil(m0["monetario"] * 100)),
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
@@ -131,9 +134,9 @@ def _trades_html(U, mv, WHY, ST, ALT) -> list:
         tag = " <span class='cf' style='background:#efe5f7;color:#5b3a8a'>NUOVO</span>" if new else ""
         alt = ""
         if k in ALT:
-            j, pj = ALT[k]
-            alt = (f"<div class='alt'>💡 Dubbio su questo acquisto: alternativa della stessa classe <b>{_h.escape(names[j])}</b>, "
-                   f"proposta in {pj:.0%} delle prove.</div>")
+            lst = "; ".join(f"<b>{_h.escape(names[j])}</b> ({pj:.0%} delle prove)" for j, pj in ALT[k])
+            low = share < 0.5
+            alt = (f"<div class='alt'>💡 {'Confidenza bassa: altri titoli possibili della stessa classe' if low else 'Confidenza media: alternative della stessa classe'} · {lst}.</div>")
         return (f"<div class='tg {'new' if new else 'buy' if buy else 'sell'}'>"
                 f"<div><div class='nm'>{verb} · {_h.escape(what)}{tag}</div><div class='sub'>{_h.escape(isin)} {_h.escape(ESG_LAB.get(r.esg, r.esg))}</div></div>"
                 f"<div class='amt'>{'+' if buy else '−'}{eur(abs(r.var_euro))}</div><div>{bars}</div><div>{conf}</div>"
@@ -246,6 +249,14 @@ def render(cfg, opener=None) -> None:
         locked = st.multiselect("Posizioni da non vendere", list(names), key="iv_locked", format_func=names.get,
                                 help="Non si vendono né si riducono, ma il calcolo può comprarne ancora. Di default i BTP (si tengono fino alla scadenza). "
                                      "La scelta viene ricordata per le prossime volte.")
+        allnames = {k: n for k, n in U.meta["name"].items() if k != O.CASH_KEY and U.meta.loc[k, "tipo"] != "riferimento"}
+        if "iv_nobuy" not in st.session_state:
+            sv = _isin_to_keys(U, _SAVED.get("nobuy_isin"))
+            st.session_state.iv_nobuy = sv if sv is not None else [k for k, n in allnames.items() if n.upper().startswith("B.T.P.")]
+        st.session_state.iv_nobuy = [k for k in st.session_state.iv_nobuy if k in allnames]
+        nobuy = st.multiselect("Titoli che non si possono comprare", list(allnames), key="iv_nobuy", format_func=allnames.get,
+                               help="Non acquistabili (es. i BTP Premio, non più sul mercato, o fondi che il tuo broker non offre): possono restare o scendere, "
+                                    "mai salire, e non vengono proposti nemmeno come alternativa. Di default i BTP. La scelta viene ricordata.")
         with st.expander("Opzioni avanzate: scenari, costi, tetti, ESG, strumenti nuovi"):
             sw = st.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
                            help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
@@ -273,6 +284,12 @@ def render(cfg, opener=None) -> None:
                       help="Spento (consigliato): azioni singole (es. Campari, Iren) ed ETF settoriali o tematici (utilities, energia...) possono restare o "
                            "scendere, non salire. Il calcolo guarda solo il passato e li preferirebbe perché oggi poco correlati con il mercato, "
                            "ma sono scommesse concentrate: per diversificare meglio usare ETF larghi (mondo, bassa volatilità).")
+            c8, c9 = st.columns(2)
+            c8.slider("Tetto alle obbligazioni in dollari (%)", 0, 30, key="iv_usd",
+                      help="Somma dei fondi obbligazionari in dollari non coperti dal cambio (nome con «$» o «USD», senza «hedged»): rischio di cambio puro. "
+                           "Chi è già sopra il tetto non è costretto a scendere.")
+            c9.slider("Aumento massimo per posizione (punti di patrimonio)", 1, 25, key="iv_step",
+                      help="Una posizione non può salire di più di così in un solo intervento; uno strumento nuovo non supera questo peso. La liquidità è esclusa.")
             st.slider("Tetto per ogni azione singola o ETF settoriale (%)", 1, 25, key="iv_narrow",
                       help="Vale per azioni singole ed ETF settoriali o tematici (salute, utilities, energia...), anche nuovi: nessuno supera questa quota del portafoglio.")
             st.toggle("Solo strumenti quotati su Borsa Italiana (ETFplus)", key="iv_mi",
@@ -318,7 +335,7 @@ def render(cfg, opener=None) -> None:
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
                  monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
                  scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
-                  esg_no_cap=1.0 if esg_no else 0.0, narrow_cap=st.session_state.get("iv_narrow", 5) / 100, grow_narrow=bool(st.session_state.get("iv_grow", False)), esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
+                  esg_no_cap=1.0 if esg_no else 0.0, narrow_cap=st.session_state.get("iv_narrow", 5) / 100, grow_narrow=bool(st.session_state.get("iv_grow", False)), esg_unk_cap=1.0 if unk else None, locked=tuple(locked), nobuy=tuple(nobuy), usd_cap=st.session_state.get("iv_usd", 10) / 100, max_increase=st.session_state.get("iv_step", 5) / 100, candidates=tuple(use))
     R = O.optimize(U, P)
     _save_settings(U)
 
@@ -380,19 +397,27 @@ def render(cfg, opener=None) -> None:
                 with st.spinner("Verifico la solidità delle operazioni su 30 versioni della storia..."):
                     st.session_state["iv_stab"] = (sig_, O.stability(U, P, n=30))
             ST = st.session_state["iv_stab"][1]
-            ALT = O.alternatives(U, ST, R)
+            ALT = O.alternatives(U, ST, R, P.nobuy)
+            if any(k in ST.index and ST.loc[k, "p_compra"] < 0.8 for k in mv.index[mv["var_euro"] > 0] if k != O.CASH_KEY):
+                # confidenza non alta (media o bassa): cerca anche tra tutti gli strumenti nuovi disponibili, non solo quelli attivati
+                sig2 = ("wide", sig_)
+                if st.session_state.get("iv_stab_wide", (None,))[0] != sig2:
+                    with st.spinner("Cerco alternative tra tutti i candidati..."):
+                        st.session_state["iv_stab_wide"] = (sig2, O.stability(U, replace(P, candidates=None), n=30))
+                ALT = O.alternatives(U, st.session_state["iv_stab_wide"][1], R, P.nobuy)
             st.markdown(_CSS + "<style>[class*='st-key-insp_'] button{margin-top:-14px;padding:0 4px;min-height:1.4rem;font-size:.82rem;color:#3b4bc0}</style>", unsafe_allow_html=True)
             for kind, html_, k in _trades_html(U, mv, WHY, ST, ALT):
                 st.markdown(html_, unsafe_allow_html=True)
                 if kind == "c" and k != O.CASH_KEY and opener is not None:
-                    c1, c2 = st.columns([1, 1.2])
-                    if c1.button("🔍 Apri la scheda del titolo", key=f"insp_{k}", type="tertiary"):
+                    cs = st.columns([1] + [1.2] * len(ALT.get(k, [])))
+                    if cs[0].button("🔍 Apri la scheda del titolo", key=f"insp_{k}", type="tertiary"):
                         opener(U.meta.loc[k, "isin"], U.meta.loc[k, "name"])
-                    if k in ALT and c2.button(f"🔍 Scheda dell'alternativa: {U.meta['name'][ALT[k][0]][:32]}", key=f"insp_alt_{k}", type="tertiary"):
-                        opener(U.meta.loc[ALT[k][0], "isin"], U.meta.loc[ALT[k][0], "name"])
+                    for n_, (j, _p) in enumerate(ALT.get(k, [])):
+                        if cs[n_ + 1].button(f"🔍 Alternativa: {U.meta['name'][j][:28]}", key=f"insp_alt_{k}_{n_}", type="tertiary"):
+                            opener(U.meta.loc[j, "isin"], U.meta.loc[j, "name"])
             st.caption(f"Confidenza = in quante delle {ST.attrs.get('n', 0)} versioni ricampionate della storia (settimane a blocchi di 4) il calcolo propone la stessa direzione: "
                        "alta ≥ 80%, media 50-79%, bassa < 50%. Non è una probabilità di guadagno: dice quanto la proposta dipende dal periodo scelto. "
-                       "Per gli acquisti dubbi si indica un'alternativa della stessa classe che regge meglio.")
+                       "Se la confidenza non è alta (media o bassa) si indicano sempre fino a tre alternative della stessa classe, cercate anche tra i candidati non attivati; con confidenza alta non si propone nulla.")
             with st.expander("Schema delle motivazioni"):
                 st.markdown("\n".join(f"- **{k}**: {v}" for k, v in O.REASONS.items()) +
                             "\n\nSono spiegazioni dei numeri (correlazioni, rischio, scenari, costi), non previsioni di rendimento.")

@@ -84,6 +84,12 @@ SECTOR_RE = re.compile(r"\butil|energy|enrg|oil|gas\b|health|pharma|biotech|tech
 li preferirebbe perché oggi poco correlati con il mercato (es. utilities), e sono scommesse concentrate."""
 
 
+def is_usd_bond(name: str, bond_share: float) -> bool:
+    """Obbligazioni denominate in dollari e non coperte dal cambio (nome con «$» o «USD», senza «hedged»): rischio di cambio puro."""
+    n = str(name).lower()
+    return bond_share >= 0.5 and ("$" in n or re.search(r"\busd\b", n) is not None) and "hedge" not in n and "eur h" not in n
+
+
 def narrow_mask(U: "Universe") -> np.ndarray:
     """True per le posizioni «strette»: azioni singole e ETF settoriali/tematici (non la liquidità)."""
     m = U.meta
@@ -238,6 +244,7 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
             return pd.Series(0.0, index=R.columns)
         return pd.Series({c: float(np.cov(R[c], R[k])[0, 1] / np.var(R[k], ddof=1)) if R[c].std() > 0 else 0.0 for c in R.columns})
     meta = meta.loc[R.columns]
+    meta["usd"] = [is_usd_bond(n, b) for n, b in zip(meta["name"], meta["obbligazioni"])]
     return Universe(meta, R, cov, corr, betas(nq), betas(mk), filled, meta.loc[nq, "name"] if nq else None, meta.loc[mk, "name"] if mk else None,
                     _usd_returns(R.index))
 
@@ -321,6 +328,9 @@ class Params:
     min_eur: float = 2000.0                         # minimo in euro per ogni operazione e per ogni posizione detenuta (0 = nessun minimo)
     ter_cap: float | None = None                    # tetto al costo annuo (TER) del portafoglio, frazione (None = nessuno)
     cost_weight: float = 0.18                       # quanto contano i costi (TER e operazioni) nella funzione obiettivo
+    nobuy: tuple[str, ...] = ()                     # chiavi non acquistabili (es. BTP Premio non più sul mercato): il peso non supera quello attuale
+    usd_cap: float | None = 0.10                    # tetto alla quota in obbligazioni in dollari non coperte (chi è già sopra non è costretto a scendere)
+    max_increase: float | None = None               # aumento massimo di peso per singola posizione (nuovi acquisti: peso massimo), liquidità esclusa
     narrow_cap: float = 0.05                        # tetto per ogni azione singola o ETF settoriale/tematico (anche nuovo); chi è già sopra non è costretto a scendere
     grow_narrow: bool = False                       # True = anche azioni singole ed ETF settoriali/tematici già in portafoglio possono aumentare
     trade_cost: float = 0.0019                      # costo di ogni euro negoziato (spread + commissioni), frazione
@@ -348,6 +358,8 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     allowed &= (U.meta["tipo"] != "riferimento").to_numpy() | held         # i riferimenti degli scenari non sono acquistabili
     bounds = []
     narrow = narrow_mask(U)
+    mon_pos = (U.meta["monetario"].to_numpy() > 0.5) & (np.array([k != CASH_KEY for k in idx]))
+    keep_mm = bool(mon_pos.any()) and float(w0[mon_pos].sum()) <= P.monetary[1] + 1e-9     # il monetario rende, la liquidità no: se il tetto lo consente non si vende per tenere liquidità
     for i, k in enumerate(idx):
         lo, hi = 0.0, 1.0 if k == CASH_KEY else P.max_weight
         hi = max(hi, w0[i])              # una posizione già sopra il tetto non è costretta a scendere: non può solo crescere
@@ -355,8 +367,16 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
             hi = w0[i]                   # azioni singole e ETF settoriali già detenuti: possono scendere, non salire
         elif narrow[i]:
             hi = min(hi, max(P.narrow_cap, w0[i]))   # tetto 5% (default) per le scommesse settoriali
+        if k in P.nobuy:
+            hi = min(hi, w0[i])
+        if P.max_increase is not None and k != CASH_KEY:
+            hi = min(hi, max(w0[i] + P.max_increase, w0[i]))
         if not allowed[i]:
             hi = 0.0
+        if k in P.nobuy:
+            hi = w0[i]                   # non acquistabile: può restare o scendere, mai salire
+        if keep_mm and mon_pos[i]:
+            lo = w0[i]
         if fixed and k in fixed:
             lo = hi = fixed[k]
         elif k in P.locked:
@@ -387,6 +407,10 @@ def _system(U: Universe, P: Params, fixed: dict[str, float] | None = None):
         le(-U.beta_nq.reindex(idx).to_numpy(), -P.nq_floor)
     if P.ter_cap is not None:
         le(U.ter.reindex(idx).to_numpy(), P.ter_cap)
+    if P.usd_cap is not None and "usd" in U.meta:
+        usd = U.meta["usd"].to_numpy(float)
+        if usd.any():
+            le(usd, max(P.usd_cap, float(w0 @ usd)))
     return A_eq, b_eq, np.array(rows), np.array(rhs), bounds, N, w0
 
 
@@ -767,9 +791,10 @@ def stability(U: Universe, P: Params, n: int = 60, seed: int = 0, block: int = 4
     return out
 
 
-def alternatives(U: Universe, S: pd.DataFrame, R: Result, floor: float = 0.8, min_alt: float = 0.3, margin: float = 0.1) -> dict[str, tuple[str, float]]:
-    """Per ogni acquisto dubbio (comprato in meno di `floor` delle prove) un'alternativa: strumento della stessa classe, non già in proposta, che le prove
-    comprano più spesso (>= `min_alt` e almeno `margin` sopra l'originale); a parità, quello più correlato all'originale (si somigliano, ma regge meglio). {chiave: (alternativa, quota prove)}."""
+def alternatives(U: Universe, S: pd.DataFrame, R: Result, nobuy=(), floor: float = 0.8, top: int = 3) -> dict[str, list[tuple[str, float]]]:
+    """Per ogni acquisto con confidenza non alta (comprato in meno di `floor` delle prove di `S`, quindi media o bassa) fino a `top` alternative: strumenti della
+    stessa classe, acquistabili, non già in proposta, che le prove comprano almeno qualche volta. Solo con confidenza alta (>= `floor`) non si propone nulla.
+    Ordine: quota di prove, poi correlazione con l'originale. {chiave: [(alternativa, quota prove), ...]}. `S` può venire da un universo più largo (altri candidati)."""
     dom = U.meta[list(KLASS)].idxmax(axis=1)
     big = R.trades["var_euro"] >= 0.005 * U.total                 # solo acquisti veri, non gli spiccioli
     bought = set(R.trades.index[big])
@@ -777,9 +802,10 @@ def alternatives(U: Universe, S: pd.DataFrame, R: Result, floor: float = 0.8, mi
     for k in bought:
         if k == CASH_KEY or k not in S.index or S.loc[k, "p_compra"] >= floor:
             continue
-        pool = [j for j in S.index if j not in bought and j != CASH_KEY and dom[j] == dom[k] and S.loc[j, "p_compra"] >= min_alt
-                and U.meta.loc[j, "tipo"] != "riferimento" and S.loc[j, "p_compra"] >= S.loc[k, "p_compra"] + margin]
+        p0 = float(S.loc[k, "p_compra"])
+        pool = [j for j in S.index if j not in bought and j != CASH_KEY and j not in nobuy and dom[j] == dom[k] and U.meta.loc[j, "tipo"] != "riferimento" and S.loc[j, "p_compra"] > 0]
+        pool.sort(key=lambda x: (-round(float(S.loc[x, "p_compra"]), 2), -float(U.corr.loc[k, x])))
+        n = top
         if pool:
-            j = max(pool, key=lambda x: (round(float(S.loc[x, "p_compra"]), 2), float(U.corr.loc[k, x])))
-            out[k] = (j, float(S.loc[j, "p_compra"]))
+            out[k] = [(j, float(S.loc[j, "p_compra"])) for j in pool[:n]]
     return out

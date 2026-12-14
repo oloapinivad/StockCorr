@@ -387,6 +387,39 @@ def test_stability_and_alternatives():
     assert S.attrs["n"] >= 1 and {"p_compra", "p_vende", "mediana"} <= set(S.columns)
     assert ((S.p_compra >= 0) & (S.p_compra <= 1)).all()
     A = O.alternatives(U, S, R)
-    for k, (j, p) in A.items():                                   # ogni alternativa è della stessa classe, non in proposta e più robusta
-        dom = U.meta[list(O.KLASS)].idxmax(axis=1)
-        assert dom[k] == dom[j] and p >= S.loc[k, "p_compra"] + 0.1 - 1e-9
+    dom = U.meta[list(O.KLASS)].idxmax(axis=1)
+    for k, alts in A.items():                                     # ogni alternativa è della stessa classe, non in proposta e più robusta
+        assert S.loc[k, "p_compra"] < 0.8 and len(alts) <= 3          # solo se la confidenza non è alta
+        for j, p in alts:
+            assert dom[k] == dom[j] and j != k
+
+
+def test_nobuy_instrument_never_increases():
+    U = make_universe()
+    k = [x for x in U.meta.index if x != O.CASH_KEY][0]
+    i = list(U.meta.index).index(k)
+    lo, hi = O._system(U, O.Params(nobuy=(k,), max_weight=0.9))[4][i]
+    assert hi == pytest.approx(U.w0[k])
+
+
+def test_usd_bond_detection_and_increase_cap():
+    assert O.is_usd_bond("iShares $ Treasury Bond 3-7yr UCITS ETF", 1.0)
+    assert O.is_usd_bond("Vanguard USD Corporate Bond", 1.0)
+    assert not O.is_usd_bond("Vanguard USD Corporate Bond EUR Hedged", 1.0)
+    assert not O.is_usd_bond("UBS MSCI ACWI USD", 0.0)
+    U = make_universe()
+    k = [x for x in U.meta.index if x != O.CASH_KEY][0]
+    i = list(U.meta.index).index(k)
+    hi = O._system(U, O.Params(max_weight=0.9, max_increase=0.05))[4][i][1]
+    assert hi == pytest.approx(U.w0[k] + 0.05)
+
+
+def test_money_market_floor_when_cap_allows():
+    """XEON non si vende (lo impedisce il limite inferiore) finché il tetto monetario lo consente."""
+    U = make_universe()
+    mm = [k for k in U.meta.index if U.meta.loc[k, "monetario"] > 0.5 and k != O.CASH_KEY]
+    if not mm:
+        pytest.skip("nessun monetario nell'universo di prova")
+    b = O._system(U, O.Params(monetary=(0.0, 1.0)))[4]
+    for k in mm:
+        assert b[list(U.meta.index).index(k)][0] == pytest.approx(U.w0[k])
