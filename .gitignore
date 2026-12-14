@@ -23,3 +23,4 @@ dist/
 *.csv
 !tests/**/*.csv
 interventi.yaml
+demo/
