@@ -277,3 +277,24 @@ def test_duplicates_are_removed(U):
     r = O.optimize(U, O.Params(turnover=0.6, pair_threshold=0.5, pair_weight=60.0))
     d0, d1 = O.duplicates(U, base.w, 0.5), O.duplicates(U, r.w, 0.5)
     assert d1["quota"].sum() <= d0["quota"].sum() + 1e-9
+
+
+def test_geography_rule_exempts_pairs_from_different_areas(U):
+    U2 = replace_meta_geo(U)
+    keys = [k for k in U2.meta.index if k != O.CASH_KEY and U2.meta.loc[k, "azioni"] > 0.5][:2]
+    U2.meta.loc[keys[0], "geo"], U2.meta.loc[keys[1], "geo"] = "Europa", "Globale"
+    w = U2.w0.copy()
+    w[keys[0]] = w[keys[1]] = 0.2
+    d_on = O.duplicates(U2, w, threshold=-1.0, geo_rule=True)
+    d_off = O.duplicates(U2, w, threshold=-1.0, geo_rule=False)
+    names = {U2.meta.loc[k, "name"] for k in keys}
+    assert not any({r.a, r.b} == names for r in d_on.itertuples())
+    assert any({r.a, r.b} == names for r in d_off.itertuples())
+
+
+def replace_meta_geo(U):
+    import copy
+    U2 = copy.copy(U)
+    U2.meta = U.meta.copy()
+    U2.meta["geo"] = ""
+    return U2

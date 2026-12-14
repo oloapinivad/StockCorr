@@ -103,7 +103,9 @@ def render(cfg) -> None:
         free_ai = st.session_state.get("iv_ai_free", False)
         c2.caption("Esposizione AI libera." if free_ai else
                    f"Perdita se il Nasdaq-100 cala del 30%: tra {pct(0.3 * nq0 * ai / 100 * 0.9)} e {pct(0.3 * nq0 * ai / 100 * 1.1)} (oggi {pct(0.3 * nq0)}).")
-        c3, = st.columns(1)
+        c3, c4 = st.columns([3, 2], vertical_alignment="bottom")
+        c4.toggle("Distingui per area geografica", key="iv_geo", value=True,
+                  help="Due fondi di aree diverse (es. Europa e Globale) non contano come doppioni anche se molto correlati. Spento: conta solo la correlazione.")
         sw = c3.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
                        help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
         c5, c6, c7 = st.columns(3)
@@ -165,7 +167,7 @@ def render(cfg) -> None:
     nq_cap = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 1.1
     nq_floor = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 0.9
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,
-                 monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
+                 monetary=(mon[0] / 100, mon[1] / 100), pair_threshold=cfg.redundancy_threshold, geo_rule=st.session_state.get('iv_geo', True), nq_cap=nq_cap, nq_floor=nq_floor, scen_weight=sw / 100,
                  scen_probs=probs, cost_weight=cost / 100 * 0.6, trade_cost=tc / 100, ter_cap=(m0["ter"] + 1e-6) if st.session_state.get("iv_ter_cap", True) else None,
                   esg_no_cap=1.0 if esg_no else 0.0, esg_unk_cap=1.0 if unk else None, locked=tuple(locked), candidates=tuple(use))
     R = O.optimize(U, P)
@@ -225,7 +227,7 @@ def render(cfg) -> None:
             sav = (b["ter"] - a["ter"]) * U.total
             st.caption(f"Costo delle operazioni stimato: {eur(tr.attrs.get('costo_operazioni', 0.0))}; costo annuo dei fondi (TER) "
                        + (f"in calo di {eur(sav)} l'anno." if sav > 0.5 else f"in aumento di {eur(-sav)} l'anno." if sav < -0.5 else "invariato."))
-        d0, d1 = O.duplicates(U, U.w0, cfg.redundancy_threshold), O.duplicates(U, R.w, cfg.redundancy_threshold)
+        d0, d1 = O.duplicates(U, U.w0, cfg.redundancy_threshold, geo_rule=P.geo_rule), O.duplicates(U, R.w, cfg.redundancy_threshold, geo_rule=P.geo_rule)
         if len(d0) or len(d1):
             st.caption(f"Doppioni (correlazione ≥ {cfg.redundancy_threshold:.2f}, come in «Candidati da rivedere»): oggi {len(d0)} coppie "
                        f"({pct(d0['quota'].sum() if len(d0) else 0.0)} del patrimonio da rivedere), dopo {len(d1)} ({pct(d1['quota'].sum() if len(d1) else 0.0)})."

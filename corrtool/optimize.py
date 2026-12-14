@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
+import re
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import linprog, minimize
@@ -121,6 +123,20 @@ def _psd(c: np.ndarray, floor: float = 1e-10) -> np.ndarray:
     return (v * np.clip(w, floor, None)) @ v.T
 
 
+def _geo_labels(pp) -> dict[str, str]:
+    """Area geografica prevalente di ogni titolo (tassonomia «Regioni» di PP); vuota se non classificato."""
+    from . import recap as RC
+    try:
+        w = RC.weights(pp, "geografia")
+    except Exception:
+        return {}
+    out = {}
+    for u in w.index:
+        r = w.loc[u].drop(labels=[RC.UNCL], errors="ignore")
+        out[u] = str(r.idxmax()) if len(r) and r.max() > 0.5 else ""
+    return out
+
+
 def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, external=()) -> Universe:
     """Titoli in portafoglio (esclusi il fondo pensione) + liquidità + candidati: ETF/fondi con prezzi aggiornati e almeno un anno di storia."""
     ts = total_series(pp)
@@ -128,6 +144,7 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
     last = vals.iloc[-1]
     today = vals.index[-1]
     rows, rets = [], {}
+    geo = _geo_labels(pp)
     for uid, r in pp.securities.iterrows():
         pr = pp.prices.get(uid)
         if pr is None:
@@ -148,13 +165,14 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
         rets[uid] = wr
         rows.append({"key": uid, "name": r["name"].strip(), "isin": r["isin"], **{k: mix.get(k, 0.0) for k in KLASS},
                      "esg": _esg(pp, uid), "srri": _srri(pp, uid), "value": value if held else 0.0, "held": held,
-                     "tipo": "titolo" if held else "candidato", "stock": single_stock})
+                     "tipo": "titolo" if held else "candidato", "stock": single_stock, "geo": geo.get(uid, "")})
     for e in external:                                   # ETF verificati fuori da PP (corrtool.external): già filtrati per SFDR e storia
         wr = S.weekly_returns(e.prices).iloc[-weeks:]
         key = "ext:" + e.isin
         rets[key] = wr
         rows.append({"key": key, "name": e.name + " (fuori PP)", "isin": e.isin, **{k: 1.0 if k == e.klass else 0.0 for k in KLASS},
-                     "esg": ESG_OK, "srri": e.srri, "value": 0.0, "held": False, "tipo": "esterno", "tema": e.tema, "nota": e.note})
+                     "esg": ESG_OK, "srri": e.srri, "value": 0.0, "held": False, "tipo": "esterno", "tema": e.tema, "nota": e.note,
+                     "geo": "Globale" if re.search(r"world|global|acwi", e.name, re.I) else ""})
     liq = max(float(ts["liquidita"].iloc[-1]), 0.0)
     rows.append({"key": CASH_KEY, "name": "Liquidità", "isin": "", "azioni": 0.0, "obbligazioni": 0.0, "monetario": 1.0, "altro": 0.0,
                  "esg": ESG_NEUTRAL, "srri": 1.0, "value": liq, "held": True, "tipo": "liquidità"})
@@ -223,13 +241,16 @@ def metrics(U: Universe, w: pd.Series) -> dict:
     return out
 
 
-def duplicates(U: Universe, w: pd.Series, threshold: float = 0.8, min_w: float = 0.01) -> pd.DataFrame:
+def duplicates(U: Universe, w: pd.Series, threshold: float = 0.8, min_w: float = 0.01, geo_rule: bool = True) -> pd.DataFrame:
     """Coppie di posizioni (peso >= min_w) con correlazione >= soglia; `da_rivedere` = la più piccola, `quota` = il suo peso (la parte doppia)."""
     keys = [k for k in w.index if k != CASH_KEY and w[k] >= min_w]
     rows = []
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
             r = float(U.corr.loc[a, b])
+            ga, gb = (U.meta.loc[a, "geo"], U.meta.loc[b, "geo"]) if "geo" in U.meta else ("", "")
+            if geo_rule and ga and gb and ga != gb:
+                continue                                    # aree geografiche diverse: non è lo stesso titolo
             if r >= threshold:
                 small = a if w[a] <= w[b] else b
                 rows.append({"a": U.meta.loc[a, "name"], "b": U.meta.loc[b, "name"], "corr": r,
@@ -267,6 +288,7 @@ class Params:
     candidates: tuple[str, ...] | None = None       # candidati ammessi (None = tutti)
     min_trade: float = 0.005                        # variazioni più piccole non si fanno
     pair_threshold: float = 0.8                     # due posizioni con correlazione >= soglia sono «lo stesso titolo» (come in «Candidati da rivedere»)
+    geo_rule: bool = True                           # due posizioni di aree geografiche diverse (Europa, Globale, Asia/Pacifico...) non sono doppioni
     pair_weight: float = 60.0                       # peso della penalità sui doppioni (0 = disattivata)
     cash_drag: float = 0.02                         # rendimento annuo perso tenendo liquidità sul conto invece del monetario (≈ tasso a breve): si usa prima la liquidità
     min_eur: float = 2000.0                         # minimo in euro per ogni operazione e per ogni posizione detenuta (0 = nessun minimo)
@@ -351,7 +373,9 @@ def _solve(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     is_cash = np.array([k == CASH_KEY for k in U.meta.index], float)
     # penalità graduata: cresce con quanto la correlazione supera la soglia (0 alla soglia, 1 a correlazione 1), così una posizione-cardine
     # moderatamente correlata con molte altre non viene smantellata
-    Dup = (np.clip((corr - P.pair_threshold) / max(1 - P.pair_threshold, 1e-6), 0, 1) * ~np.eye(N, dtype=bool) * np.outer(risky, risky)) if P.pair_weight > 0 else np.zeros((N, N))
+    geo = U.meta["geo"].fillna("").to_numpy() if "geo" in U.meta else np.array([""] * N)
+    same_geo = ~(P.geo_rule & (geo[:, None] != "") & (geo[None, :] != "") & (geo[:, None] != geo[None, :]))
+    Dup = same_geo * (np.clip((corr - P.pair_threshold) / max(1 - P.pair_threshold, 1e-6), 0, 1) * ~np.eye(N, dtype=bool) * np.outer(risky, risky)) if P.pair_weight > 0 else np.zeros((N, N))
 
     def overlap(w):                       # correlazione media (pesata) tra coppie di posizioni rischiose, come in `metrics`
         s = w @ rk
