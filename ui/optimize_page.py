@@ -46,7 +46,7 @@ def _isin_to_keys(U, isins):
     """ISIN salvati → chiavi dell'universo attuale (None se non c'è nulla di salvato)."""
     if isins is None:
         return None
-    by = {r.isin: k for k, r in U.meta.iterrows() if isinstance(r.isin, str) and r.isin}
+    by = {i: k for k, i in U.meta["isin"].items() if isinstance(i, str) and i}
     return [by[i] for i in isins if i in by]
 
 
@@ -149,6 +149,9 @@ def render(cfg) -> None:
         free_ai = st.session_state.get("iv_ai_free", False)
         c2.caption("Esposizione AI libera." if free_ai else
                    f"Perdita se il Nasdaq-100 cala del 30%: tra {pct(0.3 * nq0 * ai / 100 * 0.9)} e {pct(0.3 * nq0 * ai / 100 * 1.1)} (oggi {pct(0.3 * nq0)}).")
+        mon = st.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
+                        help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
+                             "rifugio gratuito e ne accumulerebbe troppi.")
         names = {k: n for k, n in U.meta["name"].items() if U.meta.loc[k, "held"] and k != O.CASH_KEY}
         if "iv_locked" not in st.session_state:
             sv = _isin_to_keys(U, _SAVED.get("locked_isin"))
@@ -160,10 +163,7 @@ def render(cfg) -> None:
         with st.expander("Opzioni avanzate: scenari, costi, tetti, ESG, strumenti nuovi"):
             sw = st.slider("Peso degli scenari macro nel calcolo", 0, 100, key="iv_scen", format="%d%%",
                            help="Quanto conta la perdita media nei cinque scenari (sezione 6) rispetto al solo rischio storico. 0% = ignorati.")
-            c5, c6, c7 = st.columns(3)
-            mon = c5.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
-                            help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
-                                 "rifugio gratuito e ne accumulerebbe troppi.")
+            c6, c7 = st.columns(2)
             cap = c6.slider("Tetto per posizione", 5, 60, key="iv_cap", format="%d%%",
                             help="Una posizione già sopra il tetto non viene costretta a scendere: può solo non crescere.")
             cost = c7.slider("Attenzione ai costi e alla rotazione", 0, 100, key="iv_cost", format="%d%%",

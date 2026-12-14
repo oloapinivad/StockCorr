@@ -52,3 +52,11 @@ def test_candidate_without_sfdr_is_rejected(monkeypatch):
     monkeypatch.setattr(X.etfinfo, "get", lambda isin, fetch=True: {"sfdr": False})
     ok, why = X.load([{"isin": "IE00X", "ticker": "X.DE", "name": "Non ESG", "klass": "azioni"}])
     assert ok == [] and "SFDR" in why[0]
+
+
+def test_saved_isins_map_back_to_universe_keys():
+    import pandas as pd
+    from types import SimpleNamespace
+    from ui.optimize_page import _isin_to_keys
+    U = SimpleNamespace(meta=pd.DataFrame({"isin": ["IT1", "", "IE2"]}, index=["a", "b", "c"]))
+    assert _isin_to_keys(U, ["IE2", "IT1", "XX"]) == ["c", "a"] and _isin_to_keys(U, None) is None
