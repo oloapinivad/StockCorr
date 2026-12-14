@@ -279,7 +279,7 @@ def render(cfg) -> None:
             sav = (b["ter"] - a["ter"]) * U.total
             st.caption(f"Costo delle operazioni stimato: {eur(tr.attrs.get('costo_operazioni', 0.0))}; costo annuo dei fondi (TER) "
                        + (f"in calo di {eur(sav)} l'anno." if sav > 0.5 else f"in aumento di {eur(-sav)} l'anno." if sav < -0.5 else "invariato."))
-        d0, d1 = O.duplicates(U, U.w0, cfg.redundancy_threshold, geo_rule=P.geo_rule), O.duplicates(U, R.w, cfg.redundancy_threshold, geo_rule=P.geo_rule)
+        d0, d1 = O.duplicates(U, U.w0, cfg.redundancy_threshold), O.duplicates(U, R.w, cfg.redundancy_threshold)
         if len(d0) or len(d1):
             st.caption(f"Doppioni (correlazione ≥ {cfg.redundancy_threshold:.2f}, come in «Candidati da rivedere»): oggi {len(d0)} coppie "
                        f"({pct(d0['quota'].sum() if len(d0) else 0.0)} del patrimonio da rivedere), dopo {len(d1)} ({pct(d1['quota'].sum() if len(d1) else 0.0)})."
