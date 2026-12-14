@@ -349,7 +349,9 @@ def _solve(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     scen0 = max(_shortfall(S, pr, w0), 1e-6) if S is not None else 1.0
     ter = U.ter.reindex(U.meta.index).to_numpy()
     is_cash = np.array([k == CASH_KEY for k in U.meta.index], float)
-    Dup = ((corr >= P.pair_threshold) & ~np.eye(N, dtype=bool) & np.outer(risky, risky)).astype(float) if P.pair_weight > 0 else np.zeros((N, N))
+    # penalità graduata: cresce con quanto la correlazione supera la soglia (0 alla soglia, 1 a correlazione 1), così una posizione-cardine
+    # moderatamente correlata con molte altre non viene smantellata
+    Dup = (np.clip((corr - P.pair_threshold) / max(1 - P.pair_threshold, 1e-6), 0, 1) * ~np.eye(N, dtype=bool) * np.outer(risky, risky)) if P.pair_weight > 0 else np.zeros((N, N))
 
     def overlap(w):                       # correlazione media (pesata) tra coppie di posizioni rischiose, come in `metrics`
         s = w @ rk
@@ -362,7 +364,9 @@ def _solve(U: Universe, P: Params, fixed: dict[str, float] | None = None):
         sc = _shortfall(S, pr, w) / scen0 if sig > 0 else 0.0
         # costi: TER annuo (0,19% → 0,19) + costo delle operazioni (Σ|Δ| × costo per euro negoziato, in unità di 0,1%) ; u+v = |Δ| all'ottimo
         cost = 100.0 * float(ter @ w) + 3.0 * float(x[N:].sum()) * (P.trade_cost / 0.001)
-        dup = P.pair_weight * 0.5 * float(w @ Dup @ w)                 # Σ w_i·w_j sulle coppie sopra soglia: spinge a tenerne una sola
+        # parte «doppia» di ogni coppia sopra soglia ≈ min(w_i, w_j) (versione liscia w_i·w_j/(w_i+w_j)): si penalizza la posizione più piccola,
+        # non quella più grande, così il titolo-cardine non viene smantellato solo perché assomiglia a molti altri
+        dup = P.pair_weight * 0.5 * float((Dup * (np.outer(w, w) / (w[:, None] + w[None, :] + 1e-3))).sum())
         cost_ = dup + P.cost_weight * cost + 0.18 * 100.0 * P.cash_drag * float(w @ is_cash)         # la liquidità non rende: a parità di tutto si spende prima lei
         return (1 - sig) * base + sig * sc + cost_ + 2.0 * float(d @ d)       # ultimo termine: restare vicino all'attuale
 

@@ -46,7 +46,7 @@ class Config:
     rates_reference: str
     portfolio: list[Instrument]
     known_isins: dict[str, str] = field(default_factory=dict)
-    redundancy_threshold: float = 0.8
+    redundancy_threshold: float = 0.75
     require_spearman: bool = False
     cash: Instrument | None = None   # liquidità di riferimento (indice di Sharpe): non è un riferimento di correlazione
     portfolio_source: str = "manuale"          # "pp" = posizioni e pesi letti da Portfolio Performance, "manuale" = config.yaml / portfolio.yaml
@@ -135,7 +135,7 @@ def load_config(path: Path | None = None) -> Config:
         rates_reference=raw.get("rates_reference", refs[1].key if len(refs) > 1 else refs[0].key),
         portfolio=port,
         known_isins=known,
-        redundancy_threshold=float(a.get("redundancy_threshold", 0.8)),
+        redundancy_threshold=float(a.get("redundancy_threshold", 0.75)),
         require_spearman=bool(a.get("require_spearman", False)),
         cash=cash,
         portfolio_source=source,

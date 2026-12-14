@@ -14,7 +14,7 @@ analysis:
   window_2y_weeks: 104      # finestra "ultimi 2 anni" (dati settimanali)
   window_6m_days: 126       # finestra "ultimi 6 mesi" (dati giornalieri, circa 126 sedute)
   rolling_weeks: 26         # correlazione mobile nei grafici
-  redundancy_threshold: 0.8 # analisi portafoglio: coppie con correlazione >= soglia sono ridondanti
+  redundancy_threshold: 0.75 # analisi portafoglio: coppie con correlazione >= soglia sono ridondanti
   require_spearman: false   # analisi portafoglio: richiedi che anche Spearman superi la soglia
   add_weights: [0.05]       # peso di prova per l'effetto sul portafoglio (l'app usa sempre il 5%)
   cache_max_age_hours: 20   # dopo quante ore riscaricare i prezzi
