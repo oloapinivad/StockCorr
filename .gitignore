@@ -11,3 +11,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 dist/
+
+# file di Portfolio Performance e simili (dati finanziari personali)
+*.xml
+*.portfolio
+*.csv
+!tests/**/*.csv
