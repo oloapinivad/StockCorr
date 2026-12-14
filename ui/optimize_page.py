@@ -75,6 +75,15 @@ def _reset(m0: dict) -> None:
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
 
+UP, DOWN = T.LV[2][0], T.LV[-2][0]            # verde = aumenta/migliora, rosso = diminuisce/peggiora
+UP_TXT, DOWN_TXT = T.LV[2][2], T.LV[-2][2]
+
+
+def _delta_colors(deltas, eps: float, good_if_up: bool = True) -> list[str]:
+    up, down = (UP, DOWN) if good_if_up else (DOWN, UP)
+    return [up if d > eps else down if d < -eps else "#a5b0f8" for d in deltas]
+
+
 def _pairs_table(U, w, title: str) -> None:
     p = O.top_pairs(U, w, 5)
     st.markdown(f"<div class='sec-s'><b>{title}</b></div>", unsafe_allow_html=True)
@@ -89,7 +98,8 @@ def _compare_chart(before: dict, after: dict) -> go.Figure:
     for k in O.KLASS:
         fig.add_trace(go.Bar(y=["Oggi", "Dopo"], x=[before[k] * 100, after[k] * 100], name=CLASS_LAB[k], orientation="h",
                              marker_color=CLASS_COL[k], hovertemplate="%{x:.1f}%<extra>" + CLASS_LAB[k] + "</extra>",
-                             text=[f"{before[k] * 100:.0f}%", f"{after[k] * 100:.0f}%"], textposition="inside"))
+                             text=[f"{before[k] * 100:.0f}%", f"{after[k] * 100:.0f}%" + (f" ({(after[k] - before[k]) * 100:+.0f})".replace("-", "−") if abs(after[k] - before[k]) >= 0.005 else "")],
+                             textposition="inside"))
     fig.update_layout(barmode="stack", height=190, margin=dict(l=10, r=10, t=40, b=10), separators=". ",
                       legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(range=[0, 100], ticksuffix="%", **RC.GRID),
                       yaxis=dict(autorange="reversed"), **RC.BASE)
@@ -98,12 +108,15 @@ def _compare_chart(before: dict, after: dict) -> go.Figure:
 
 def _weights_chart(tr) -> go.Figure:
     t = tr[(tr["peso_oggi"] > 0.002) | (tr["peso_nuovo"] > 0.002)].sort_values("peso_nuovo")
+    d = (t["peso_nuovo"] - t["peso_oggi"]) * 100
     fig = go.Figure()
     fig.add_trace(go.Bar(y=t["name"], x=t["peso_oggi"] * 100, name="Oggi", orientation="h", marker_color="#c7ccd6",
                          hovertemplate="%{x:.1f}%<extra>Oggi</extra>"))
-    fig.add_trace(go.Bar(y=t["name"], x=t["peso_nuovo"] * 100, name="Dopo", orientation="h", marker_color="#5b6ef5",
-                         hovertemplate="%{x:.1f}%<extra>Dopo</extra>"))
-    fig.update_layout(barmode="group", height=max(320, 26 * len(t) + 80), margin=dict(l=10, r=10, t=40, b=10), separators=". ",
+    fig.add_trace(go.Bar(y=t["name"], x=t["peso_nuovo"] * 100, name="Dopo", orientation="h", marker_color=_delta_colors(d, 0.05),
+                         text=[f"{v:+.1f} pt".replace("-", "−") if abs(v) >= 0.05 else "" for v in d], textposition="outside",
+                         textfont=dict(color=[UP_TXT if v > 0.05 else DOWN_TXT if v < -0.05 else T.MUTED for v in d], size=12),
+                         hovertemplate="%{x:.1f}%<extra>Dopo</extra>", cliponaxis=False))
+    fig.update_layout(barmode="group", height=max(320, 30 * len(t) + 80), margin=dict(l=10, r=50, t=40, b=10), separators=". ",
                       legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(ticksuffix="%", **RC.GRID),
                       yaxis=dict(automargin=True), **RC.BASE)
     return fig
@@ -272,8 +285,10 @@ def render(cfg) -> None:
                 verb = "Vendi" if r.var_euro < 0 else "Compra"
                 if r.Index == O.CASH_KEY:
                     verb = "Libera" if r.var_euro < 0 else "Accantona"
-                rows.append([f"{verb} · {what}" + (" (nuovo)" if r.tipo == "candidato" else ""), eur(abs(r.var_euro)),
-                             f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), ESG_LAB.get(r.esg, r.esg)])
+                col = UP_TXT if r.var_euro > 0 else DOWN_TXT
+                sign = "+" if r.var_euro > 0 else "−"
+                rows.append([(f"{verb} · {what}" + (" (nuovo)" if r.tipo == "candidato" else ""), col), (f"{sign}{eur(abs(r.var_euro))}", col),
+                             (f"{r.peso_oggi:.1%} → {r.peso_nuovo:.1%}".replace(".", ","), col), ESG_LAB.get(r.esg, r.esg)])
             C.simple_table(["Operazione", "Importo", "Peso", "ESG"], rows)
             st.caption(f"Rotazione totale: {(R.w - U.w0).abs().sum() / 2:.1%} del patrimonio spostato, ≈ {eur((R.w - U.w0).abs().sum() / 2 * U.total)}.".replace(".", ",", 1))
             sav = (b["ter"] - a["ter"]) * U.total
@@ -286,6 +301,7 @@ def render(cfg) -> None:
                        + (" Restano: " + "; ".join(f"{r.a} / {r.b} ({r.corr:.2f})" for r in d1.itertuples()) if len(d1) else ""))
         st.caption("Ogni operazione e ogni posizione detenuta ha un minimo di 2 000 €: sotto, l'operazione non si fa e la posizione si chiude "
                    "(oppure resta com'è). La liquidità non ha minimo.")
+        st.caption("Barre «Dopo»: verde = il peso aumenta, rosso = diminuisce, azzurro = invariato; a destra la variazione in punti percentuali.")
         st.plotly_chart(_weights_chart(tr), width="stretch", config={"displayModeBar": False})
 
     with C.box():
@@ -306,14 +322,19 @@ def render(cfg) -> None:
             fig = go.Figure()
             fig.add_trace(go.Bar(y=imp.index, x=imp["Oggi"] * 100, name="Oggi", orientation="h", marker_color="#c7ccd6",
                                  hovertemplate="%{x:+.1f}%<extra>Oggi</extra>"))
-            fig.add_trace(go.Bar(y=imp.index, x=imp["Dopo"] * 100, name="Dopo", orientation="h", marker_color="#5b6ef5",
-                                 hovertemplate="%{x:+.1f}%<extra>Dopo</extra>"))
-            fig.update_layout(barmode="group", height=330, margin=dict(l=10, r=10, t=40, b=10), separators=". ",
+            dsc = (imp["Dopo"] - imp["Oggi"]) * 100
+            fig.add_trace(go.Bar(y=imp.index, x=imp["Dopo"] * 100, name="Dopo", orientation="h", marker_color=_delta_colors(dsc, 0.05),
+                                 text=[f"{v:+.1f} pt".replace("-", "−") if abs(v) >= 0.05 else "" for v in dsc], textposition="outside",
+                                 textfont=dict(color=[UP_TXT if v > 0.05 else DOWN_TXT if v < -0.05 else T.MUTED for v in dsc], size=12),
+                                 hovertemplate="%{x:+.1f}%<extra>Dopo</extra>", cliponaxis=False))
+            fig.update_layout(barmode="group", height=330, margin=dict(l=10, r=50, t=40, b=10), separators=". ",
                               legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis=dict(ticksuffix="%", **RC.GRID),
                               yaxis=dict(autorange="reversed", automargin=True), **RC.BASE)
             st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
             C.simple_table(["Scenario", "Che cosa succede", "Oggi", "Dopo"],
-                           [[n, O.SCENARIOS[n][0], pct(imp.loc[n, "Oggi"], 1, True), pct(imp.loc[n, "Dopo"], 1, True)] for n in imp.index])
+                           [[n, O.SCENARIOS[n][0], pct(imp.loc[n, "Oggi"], 1, True),
+                             (pct(imp.loc[n, "Dopo"], 1, True), UP_TXT if imp.loc[n, "Dopo"] > imp.loc[n, "Oggi"] + 0.0005 else
+                              DOWN_TXT if imp.loc[n, "Dopo"] < imp.loc[n, "Oggi"] - 0.0005 else T.MUTED)] for n in imp.index])
             worst0, worst1 = imp["Oggi"].min(), imp["Dopo"].min()
             C.insight(f"Scenario peggiore: {pct(worst0, 1, True)} oggi, {pct(worst1, 1, True)} dopo gli interventi. "
                       f"Media pesata: {pct(sm.loc['media', 'Oggi'], 1, True)} oggi, {pct(sm.loc['media', 'Dopo'], 1, True)} dopo.", warn=worst1 < worst0 - 0.002)

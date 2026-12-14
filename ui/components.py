@@ -154,7 +154,12 @@ def corr_table(rep, alpha: float, port_key: str) -> None:
 
 def simple_table(columns: list[str], rows: list[list[str]]) -> None:
     head = "<tr>" + "".join(f"<th>{esc(c)}</th>" for c in columns) + "</tr>"
-    body = "".join("<tr>" + "".join(f"<td>{esc(str(v))}</td>" for v in r) + "</tr>" for r in rows)
+    def cell(v):                                    # (testo, colore) = cella colorata e in grassetto
+        if isinstance(v, tuple):
+            return f"<td style='color:{v[1]};font-weight:600'>{esc(str(v[0]))}</td>"
+        return f"<td>{esc(str(v))}</td>"
+
+    body = "".join("<tr>" + "".join(cell(v) for v in r) + "</tr>" for r in rows)
     st.markdown(f"<table class='tbl'>{head}{body}</table>", unsafe_allow_html=True)
 
 
