@@ -57,6 +57,15 @@ def to_eur(s: pd.Series, currency: str | None) -> pd.Series:
     return out
 
 
+def usd_in_eur() -> pd.Series:
+    """Valore di un dollaro in euro (1 / EURUSD=X): sale quando il dollaro si rafforza. È il fattore cambio dei beta:
+    un titolo in USD non coperto, visto in EUR, ha beta ~1 verso questa serie; uno coperto ~0."""
+    fx = yahoo_prices("EURUSD=X")
+    out = 1.0 / fx
+    out.name = "USD/EUR"
+    return out
+
+
 def yahoo_info(ticker: str) -> dict:
     """Nome, valuta e borsa del ticker (dalla metadata di Yahoo)."""
     import yfinance as yf

@@ -110,6 +110,19 @@ TERMS: dict[str, Term] = {
         "Più parametri, intervalli più larghi. Se i due riferimenti sono molto correlati tra loro, i coefficienti "
         "sono instabili.",
     ),
+    "beta_fx": Term(
+        "Esposizione al dollaro",
+        "Quanto il valore in euro segue il cambio euro-dollaro.",
+        "Beta dei rendimenti settimanali in euro verso il valore del dollaro in euro (sale se il dollaro si rafforza). "
+        "Un titolo in dollari non coperto ha beta vicino a 1, uno coperto o in euro vicino a 0.",
+        "Beta +0,5 = se il dollaro perde il 10% contro l'euro, il titolo ha fatto in media −5% per effetto cambio. "
+        "Per il portafoglio il valore è la quota di patrimonio che si comporta come se fosse in dollari. "
+        "Un valore non significativo va letto come nessuna esposizione.",
+        "È l'esposizione vista nei dati, non quella dichiarata: comprende anche il modo in cui il dollaro si è mosso "
+        "con i mercati in quel periodo. Nelle azioni non coperte il beta è spesso ben sotto 1 (il dollaro tende a "
+        "salire quando i mercati scendono) e l'intervallo è largo: non dimostra che siano coperte. Nei titoli di "
+        "stato e nelle materie prime il cambio domina e il beta è vicino a 1.",
+    ),
     "beta_port": Term(
         "Beta verso il portafoglio",
         "Quanto il titolo si muove rispetto al tuo portafoglio.",
@@ -410,6 +423,37 @@ def read_beta_port(b: S.Beta | None) -> str:
         return (f"Beta verso il portafoglio {_s(b.beta)}: sopra 1, in piccola quantità aumenta la volatilità "
                 "complessiva.")
     return f"Beta verso il portafoglio {_s(b.beta)}: vicino a 1, non cambia sensibilmente il rischio."
+
+
+def read_fx(b: S.Beta | None, alpha: float = 0.01) -> str:
+    """Lettura del beta verso il dollaro di un titolo."""
+    if b is None:
+        return "Cambio euro-dollaro: dati insufficienti."
+    if not b.significant:
+        return (f"Beta {_s(b.beta)} verso il dollaro, intervallo [{_s(b.lo)}, {_s(b.hi)}] che comprende lo zero: "
+                "nessuna esposizione al cambio dimostrabile (coerente con un titolo coperto o in euro).")
+    forza = "quasi del tutto" if b.beta > 0.8 else "in parte" if b.beta > 0.3 else "poco"
+    if b.beta < 0:
+        return (f"Beta {_s(b.beta)} verso il dollaro: guadagna quando il dollaro si indebolisce. "
+                f"Se il dollaro perde il 10% contro l'euro, il titolo ha fatto in media {-10 * b.beta:+.1f}%.")
+    return (f"Segue {forza} il cambio: se il dollaro perde il 10% contro l'euro, il titolo ha fatto in media "
+            f"{-10 * b.beta:+.1f}% per questo effetto (beta {_s(b.beta)}, intervallo [{_s(b.lo)}, {_s(b.hi)}]).")
+
+
+def read_fx_port(b: S.Beta | None) -> str:
+    """Lettura del beta verso il dollaro dell'intero portafoglio."""
+    if b is None:
+        return "Cambio euro-dollaro: dati insufficienti."
+    if not b.significant:
+        return (f"Portafoglio: beta {_s(b.beta)} verso il dollaro, non distinguibile da zero. "
+                "Nei dati il cambio non lo muove in modo dimostrabile.")
+    if b.beta < 0:
+        return (f"Portafoglio: beta {_s(b.beta)} verso il dollaro. Se il dollaro perde il 10% contro l'euro, il "
+                f"portafoglio ha fatto in media {-10 * b.beta:+.1f}%. Non è una posizione corta sul dollaro: è l'effetto "
+                "dei titoli europei e dei mercati, che nel periodo sono saliti quando il dollaro scendeva.")
+    return (f"Portafoglio: beta {_s(b.beta)} verso il dollaro, cioè circa il {100 * b.beta:.0f}% del patrimonio si è "
+            f"comportato come se fosse in dollari. Se il dollaro perde il 10% contro l'euro, il portafoglio "
+            f"perde in media {10 * b.beta:.1f}% per effetto cambio.")
 
 
 def read_risk(name: str, weight: float, share: float) -> str:

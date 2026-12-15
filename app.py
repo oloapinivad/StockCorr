@@ -17,7 +17,7 @@ from corrtool import stats as S
 from corrtool.config import (config_signature, is_example, load_config, portfolio_rows, save_isin_choice, set_portfolio_source,
                              save_portfolio, validate_portfolio, PORTFOLIO_PATH)
 from corrtool import external as X
-from corrtool.evaluate import CASH_KEY, PORT_KEY, evaluate, load_portfolio, load_reference_prices
+from corrtool.evaluate import CASH_KEY, FX_KEY, PORT_KEY, evaluate, load_portfolio, load_reference_prices
 from corrtool.prices import to_eur, yahoo_info, yahoo_prices
 from corrtool.quickview import quick_view, summarize
 from corrtool.redundancy import suggest
@@ -159,6 +159,7 @@ VERDICT_VERSION = 7         # da incrementare se cambia la regola dei verdetti: 
 
 
 CASH = "Liquidità"   # nome della serie di liquidità nei grafici di performance (da cfg.cash, di default XEON)
+DOLLAR = "Dollaro in €"   # 1/EURUSD ribasato a 100: sale quando il dollaro si rafforza (nome usato anche in ui/charts.PERF_COL)
 
 
 def perf_inputs(rep, years, refs, port):
@@ -168,13 +169,15 @@ def perf_inputs(rep, years, refs, port):
         series["Euro Aggregate"] = refs["EUROAGG"]
     if CASH_KEY in refs:
         series[CASH] = refs[CASH_KEY]
+    if FX_KEY in refs:      # solo contesto nel grafico: non entra in misure, giudizio e cattura
+        series[DOLLAR] = refs[FX_KEY]
     df = S.aligned_window(series, years)
     if df.empty:
         return df, {}, {}
     cash = df[CASH] if CASH in df else None
-    perfs = {k: S.perf_stats(df[k], cash if k != CASH else None) for k in df.columns}
+    perfs = {k: S.perf_stats(df[k], cash if k != CASH else None) for k in df.columns if k != DOLLAR}
     bench = S.weekly_returns(df["ACWI"])
-    caps = {k: S.capture(S.weekly_returns(df[k]), bench) for k in df.columns if k not in ("ACWI", CASH)}
+    caps = {k: S.capture(S.weekly_returns(df[k]), bench) for k in df.columns if k not in ("ACWI", CASH, DOLLAR)}
     return df, perfs, caps
 
 
@@ -337,7 +340,8 @@ def tab_charts(rep, J):
         return
     with C.box():
         C.section("Performance a confronto", ["perf"],
-                  f"100 € investiti il {df.index[0]:%d/%m/%Y}: titolo, portafoglio, azioni, obbligazioni e liquidità")
+                  f"100 € investiti il {df.index[0]:%d/%m/%Y}: titolo, portafoglio, azioni, obbligazioni e liquidità. "
+                  "La linea verde tratteggiata è il dollaro in euro: sale quando il dollaro si rafforza")
         st.plotly_chart(charts.perf_chart(S.rebased(df)), width="stretch", key=f"perf_{rep.ticker}")
 
     left, right = st.columns([3, 2])
@@ -399,11 +403,14 @@ def tab_beta(rep, refs, port):
             st.markdown("**Come leggere il valore**")
             C.beta_scale()
         with right:
-            pick = st.segmented_control("Riferimento del grafico", [eq_short, "Tassi", "Portafoglio"], default=eq_short,
-                                        key=f"bsel_{rep.ticker}") or eq_short
+            fx_ok = FX_KEY in refs and getattr(rep, "beta_fx", None) is not None
+            pick = st.segmented_control("Riferimento del grafico",
+                                        [eq_short, "Tassi", "Portafoglio"] + (["Dollaro"] if fx_ok else []),
+                                        default=eq_short, key=f"bsel_{rep.ticker}") or eq_short
             xs, b, xname = {eq_short: (refs[cfg.equity_reference], rep.beta_equity, eq_short),
                             "Tassi": (refs[cfg.rates_reference], rep.beta_rates, "Governativi 7-10"),
-                            "Portafoglio": (port, rep.beta_port, "Portafoglio")}[pick]
+                            "Portafoglio": (port, rep.beta_port, "Portafoglio"),
+                            "Dollaro": (refs.get(FX_KEY), getattr(rep, "beta_fx", None), "Dollaro in €")}[pick]
             y = S.weekly_returns(subj(rep.ticker)[0])
             st.plotly_chart(charts.beta_scatter(y, S.weekly_returns(xs), b, xname, rep.ticker),
                             width="stretch", key=f"bsc_{rep.ticker}_{pick}")
@@ -412,12 +419,16 @@ def tab_beta(rep, refs, port):
                        "Più la retta nera è sotto la tratteggiata, più il titolo reagisce meno del riferimento.")
 
     with C.box():
-        C.section("Beta rispetto ai riferimenti", ["beta", "beta_rates", "beta_port", "r2", "idio"], anchor="a-beta", sub=
+        C.section("Beta rispetto ai riferimenti", ["beta", "beta_rates", "beta_port", "r2", "idio", "beta_fx"], anchor="a-beta", sub=
                   "Sui rendimenti settimanali, storico totale. La barra mostra l'intervallo: a destra dello 0 = si muove insieme")
-        C.beta_table([(eq_lab, rep.beta_equity), (rt_lab, rep.beta_rates), ("Portafoglio attuale", rep.beta_port)], cfg.alpha)
+        fxb = getattr(rep, "beta_fx", None)
+        C.beta_table([(eq_lab, rep.beta_equity), (rt_lab, rep.beta_rates), ("Portafoglio attuale", rep.beta_port)]
+                     + ([("Dollaro in euro (cambio)", fxb)] if FX_KEY in refs else []), cfg.alpha)
         C.insight(G.read_r2(rep.beta_equity, eq_short, rep.vol))
         C.insight(G.read_beta(rep.beta_rates, "i governativi 7-10 anni", cfg.alpha))
         C.insight(G.read_beta_port(rep.beta_port))
+        if FX_KEY in refs:
+            C.insight(G.read_fx(fxb, cfg.alpha))
     with C.box():
         C.section("Ribassi e rialzi dell'azionario", ["beta_asym", "downside"],
                   "Il beta azionario calcolato separatamente sulle settimane di calo e di rialzo")
@@ -862,6 +873,24 @@ def portfolio_analysis(sections: tuple, show_period: bool = True) -> None:
                         + " · bordo tratteggiato = dati insufficienti.</div>", unsafe_allow_html=True)
 
     if "rischio" in sections:
+    if "cambio" in sections:
+        with C.box():
+            C.section("Esposizione al dollaro", ["beta_fx"], anchor="p-fx", sub=
+                      "Quanto il valore in euro di ogni posizione e del portafoglio segue il cambio euro-dollaro")
+            fx = refs.get(FX_KEY)
+            ft = S.fx_exposure(holdings, wts, fx, cfg.alpha, last) if fx is not None else None
+            if ft is None:
+                st.info("Esposizione al cambio non calcolabile: serve la serie EUR/USD (rete) e almeno un anno di storia.")
+            else:
+                C.insight(G.read_fx_port(ft.port))
+                t = ft.table.sort_values("peso", ascending=False)
+                C.beta_table([(f"{k} · {r['peso']:.1f}%", ft.betas[k]) for k, r in t.iterrows()]
+                             + [("Portafoglio", ft.port)], cfg.alpha)
+                if ft.dropped:
+                    st.caption("Esclusi perché con meno di un anno di storia: " + ", ".join(ft.dropped) + ".")
+                st.caption("Beta ~1 = in dollari non coperto, ~0 = coperto o in euro. Misurato sui rendimenti settimanali in euro: "
+                           "mostra cosa è successo davvero, non cosa dichiara il prodotto.")
+
         with C.box():
             C.section("Contributo al rischio", ["risk", "beta_port"], anchor="p-risk", sub=
                       "Quanta parte della varianza del portafoglio viene da ciascuna posizione, rispetto al suo peso")
@@ -1078,7 +1107,7 @@ def page_recap():
     if st.session_state.get("pos"):                # valutazione a ritroso di una posizione (si apre cliccandola più sotto)
         return page_position(st.session_state.pos)
     recap_page.render(cfg)
-    portfolio_analysis(("posizioni", "rischio", "esg", "matrice"))
+    portfolio_analysis(("posizioni", "cambio", "rischio", "esg", "matrice"))
 
 
 def open_title(isin: str, name: str) -> None:

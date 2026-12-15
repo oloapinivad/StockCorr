@@ -97,7 +97,8 @@ def risk_bars(table: pd.DataFrame, groups: dict[str, str]) -> go.Figure:
     return fig
 
 
-PERF_COL = {"Titolo": T.ACCENT, "Portafoglio": "#111827", "ACWI": T.PAL["sky"], "Euro Aggregate": T.PAL["amber"], "Liquidità": T.PAL["grey"]}
+PERF_COL = {"Titolo": T.ACCENT, "Portafoglio": "#111827", "ACWI": T.PAL["sky"], "Euro Aggregate": T.PAL["amber"], "Liquidità": T.PAL["grey"],
+            "Dollaro in €": T.PAL["green"]}
 
 
 def perf_chart(rb: pd.DataFrame) -> go.Figure:
@@ -107,7 +108,7 @@ def perf_chart(rb: pd.DataFrame) -> go.Figure:
         main = k in ("Titolo", "Portafoglio")
         fig.add_trace(go.Scatter(x=rb.index, y=rb[k], name=k, mode="lines",
                                  line=dict(width=3 if k == "Titolo" else 2, color=PERF_COL.get(k, T.MUTED),
-                                           dash="dot" if k == "Liquidità" else "solid"),
+                                           dash="dot" if k == "Liquidità" else "dash" if k == "Dollaro in €" else "solid"),
                                  hovertemplate="%{y:.1f}<extra>" + k + "</extra>"))
     fig.add_hline(y=100, line_width=1, line_color="#d1d5db")
     fig.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",

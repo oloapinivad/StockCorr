@@ -297,6 +297,50 @@ def beta_joint(y: pd.Series, x1: pd.Series, x2: pd.Series, alpha: float = 0.01,
 
 
 @dataclass
+class FxTable:
+    table: pd.DataFrame          # per posizione: peso %, beta verso il dollaro, estremi dell'intervallo, significativo, settimane
+    port: Beta | None            # beta del portafoglio intero (ribilanciato ogni settimana) verso il dollaro
+    betas: dict[str, Beta | None]
+    dropped: list[str]           # posizioni con storia troppo breve
+
+
+def fx_exposure(prices: dict[str, pd.Series], weights: dict[str, float], fx: pd.Series, alpha: float = 0.01,
+                last_weeks: int | None = None, min_n: int = 52) -> FxTable | None:
+    """Esposizione al cambio EUR/USD di ogni posizione e del portafoglio.
+
+    Beta dei rendimenti settimanali IN EURO verso il dollaro in euro (`fx` = USD/EUR, sale se il dollaro si rafforza):
+    ~1 = titolo in USD non coperto, ~0 = coperto o in euro. Beta semplice, quindi comprende anche il modo in cui
+    il dollaro si muove con i mercati: è l'esposizione che si è vista davvero, non quella dichiarata.
+    Il beta del portafoglio è calcolato sulla serie del portafoglio, quindi tiene conto dei pesi e delle correlazioni."""
+    wfx = weekly_returns(fx)
+    if last_weeks:
+        wfx = wfx.tail(last_weeks)
+    betas: dict[str, Beta | None] = {}
+    rows, dropped = [], []
+    for k, s in prices.items():
+        if weights.get(k, 0) <= 0:
+            continue
+        b = beta_ci(weekly_returns(s), wfx, alpha, min_n=min_n)
+        betas[k] = b
+        if b is None:
+            dropped.append(k)
+            continue
+        rows.append({"posizione": k, "peso": weights[k], "beta": b.beta, "lo": b.lo, "hi": b.hi,
+                     "significativo": b.significant, "n": b.n})
+    if not rows:
+        return None
+    tot = sum(r["peso"] for r in rows)
+    table = pd.DataFrame(rows).set_index("posizione")
+    table["peso"] = 100 * table["peso"] / tot
+    port = None
+    kept = {k: prices[k] for k in table.index}
+    if kept:
+        pser = portfolio_prices(kept, {k: weights[k] for k in kept})
+        port = beta_ci(weekly_returns(pser), wfx, alpha, min_n=min_n)
+    return FxTable(table, port, betas, dropped)
+
+
+@dataclass
 class RiskTable:
     table: pd.DataFrame          # per posizione: peso %, vol, beta verso il portafoglio, quota di rischio %, rapporto
     port_vol: float              # volatilità annua del portafoglio (ribilanciato ogni settimana)

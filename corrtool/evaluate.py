@@ -7,10 +7,11 @@ import pandas as pd
 
 from . import stats as S
 from .config import Config
-from .prices import instrument_prices, yahoo_prices
+from .prices import instrument_prices, usd_in_eur, yahoo_prices
 
 PORT_KEY = "Portafoglio"
 CASH_KEY = "CASH"   # chiave della liquidità in ref_prices (senza etichetta: non compare tra le correlazioni)
+FX_KEY = "FX_USD"   # dollaro in euro (1/EURUSD): fattore cambio, senza etichetta come CASH_KEY
 
 
 @dataclass
@@ -36,6 +37,7 @@ class Report:
     effects_2y: list[S.AddEffect]
     rolling: dict[str, pd.Series]
     warnings: list[str] = field(default_factory=list)
+    beta_fx: S.Beta | None = None            # beta verso il dollaro in euro (rendimenti settimanali in EUR)
 
     def table(self) -> pd.DataFrame:
         """Tabella riferimenti x finestre con r, n e significatività."""
@@ -96,6 +98,10 @@ def load_reference_prices(cfg: Config, refresh: bool = False) -> tuple[dict[str,
             prices[CASH_KEY] = instrument_prices(cfg.cash, cfg, refresh)
         except Exception:
             pass
+    try:   # senza rete o senza EURUSD=X il resto funziona: manca solo l'analisi del cambio
+        prices[FX_KEY] = usd_in_eur()
+    except Exception:
+        pass
     return prices, labels
 
 
@@ -132,6 +138,8 @@ def evaluate(query: str, ticker: str, cfg: Config, ref_prices: dict[str, pd.Seri
     roll = {k: S.rolling_corr(wr, S.weekly_returns(others[k]), cfg.rolling_weeks)
             for k in (cfg.equity_reference, cfg.rates_reference, PORT_KEY)}
     down_up = S.beta_split(wr, eq, cfg.alpha)
+    fx = ref_prices.get(FX_KEY)
+    beta_fx = S.beta_ci(wr, S.weekly_returns(fx), cfg.alpha, min_n=cfg.min_history_weeks) if fx is not None else None
     return Report(
         query=query, ticker=ticker, name=name or ticker,
         start=cand.index.min(), end=cand.index.max(), weeks=len(wr),
@@ -141,5 +149,5 @@ def evaluate(query: str, ticker: str, cfg: Config, ref_prices: dict[str, pd.Seri
         beta_equity=S.beta_ci(wr, eq, cfg.alpha), beta_rates=S.beta_ci(wr, rt, cfg.alpha),
         beta_port=S.beta_ci(wr, S.weekly_returns(port), cfg.alpha),
         beta_down=down_up[0], beta_up=down_up[1], joint=S.beta_joint(wr, eq, rt, cfg.alpha),
-        effects_full=eff_full, effects_2y=eff_2y, rolling=roll, warnings=warns,
+        effects_full=eff_full, effects_2y=eff_2y, rolling=roll, warnings=warns, beta_fx=beta_fx,
     )
