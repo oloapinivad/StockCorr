@@ -65,7 +65,7 @@ Quanto ogni posizione contribuisce al rischio del portafoglio.
 ![Recap: contributo al rischio](docs/img/recap-rischio.png)
 
 ### Interventi
-Pochi controlli: quota azionaria rispetto a oggi, esposizione all'«onda AI», liquidità, posizioni da non vendere. Le ultime scelte restano memorizzate
+Pochi controlli: **quota azionaria obiettivo** (azioni contro obbligazioni, in percentuale; parte dal peso di oggi), esposizione all'«onda AI», liquidità, posizioni da non vendere. Le ultime scelte restano memorizzate
 (`interventi.yaml`); le opzioni avanzate (scenari, costi, tetti, ESG, strumenti nuovi) stanno nel riquadro apposito.
 
 ![Interventi: controlli](docs/img/interventi-controlli.png)
@@ -74,6 +74,19 @@ Il calcolo propone le operazioni (verde = aumenta, rosso = diminuisce, viola = n
 rispetta ESG, minimo di 2.000 € per operazione e costi, e mostra il prima/dopo. Sono **spunti algebrici basati su rendimenti passati e scenari ipotetici**, non consigli.
 
 ![Interventi: risultato](docs/img/interventi-risultato.png)
+
+#### Monitor dai massimi (liquidità sui cali)
+Un interruttore nella scheda «Che portafoglio vuoi?» (**Segui il monitor dai massimi per la liquidità**, spento di default) fa comparire sotto la scheda «Monitor dai massimi»:
+di quanto è sceso l'azionario mondiale (`equity_reference`, di solito ACWI) dal suo massimo e quanta liquidità investire secondo **gradini decisi a freddo**.
+
+- **Gradini**: ad esempio −7 / −12 / −20 / −30% sbloccano il 20 / 25 / 25 / 30% della liquidità spendibile (conto + monetario meno la **riserva intoccabile**, `reserve_eur`). La scheda dice quanto investire ora, anche come % della liquidità.
+- **Si aggiorna da solo con Portfolio Performance**: quanto hai già investito dall'inizio del calo si legge dalle operazioni di PP, quindi dopo aver registrato gli acquisti la liquidità scende e l'importo da investire si ricalcola.
+- **Acceso**, la liquidità finale di Interventi si imposta da sola (non sotto la riserva) e, se vuoi, le azioni salgono di pari importo; il calcolo decide poi *cosa* comprare nei vincoli ESG, TER e tetti. **Spento**, il monitor è solo informativo.
+- **Regole** (gradini, quote, riserva, riarmo, tetto per posizione, fascia) modificabili in un riquadro della scheda «Che portafoglio vuoi?»; i valori fissi stanno nella sezione `monitor:` di `config.yaml`.
+- **Vendite**: solo ribilanciamento. Il target azionario è il cursore «quota azionaria obiettivo» (più gli acquisti dai massimi), le obbligazioni sono il resto dopo liquidità e oro. Prima di vendere si usano versamenti e liquidità.
+- **Prova storica**: confronta i gradini con «tutto subito». In un mercato che sale, aspettare di solito rende meno: il pregio è la disciplina, non un rendimento in più.
+
+Non è un'indicazione di mercato né consulenza: il calo dal massimo non dice se continuerà.
 
 ## Come si legge il giudizio
 
@@ -142,6 +155,7 @@ python -m corrtool IE00BJ5JNZ06 --ticker CBUF.DE   # forza la quotazione
 
 ```bash
 pip install -r requirements-dev.txt && pytest -q          # test senza rete
+python tools/smoke_pages.py interventi                    # carica una pagina con i tuoi dati (senza eccezioni né st.error)
 python tools/make_package.py                              # dist/StockCorr-<data>.zip da condividere
 ```
 
