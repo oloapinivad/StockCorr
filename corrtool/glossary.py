@@ -288,6 +288,22 @@ TERMS: dict[str, Term] = {
         "Guarda lo scenario peggiore e se gli interventi lo peggiorano: un portafoglio più «efficiente» in condizioni normali può reggere peggio un mondo specifico.",
         "Shock scelti da me come ordini di grandezza, non previsioni. Relazioni lineari e stabili nel tempo (non lo sono: in crisi le correlazioni cambiano).",
     ),
+    "monitor_picco": Term(
+        "Calo dal massimo (monitor)",
+        "Di quanto è sceso l'indice azionario di riferimento rispetto al suo massimo storico.",
+        "Prezzo di oggi diviso il massimo raggiunto fin lì, meno 1. L'«episodio» di calo comincia quando l'indice esce dalla fascia vicina al massimo "
+        "(parametro `rearm`) e finisce quando ci rientra.",
+        "Zero = al massimo. Un calo del 10% è normale ogni pochi anni, uno del 20% è un mercato orso. Il percentile dice quanto è raro il calo di oggi nella storia disponibile.",
+        "Non dice se il calo continuerà né quando finirà: i massimi si superano solo dopo. La storia dell'indice è breve (circa nove anni): pochi episodi.",
+    ),
+    "gradini": Term(
+        "Gradini di acquisto",
+        "Regole fissate a freddo: a certi cali dal massimo si investe una quota prestabilita della liquidità spendibile.",
+        "Ogni gradino sblocca una quota cumulata della liquidità spendibile (liquidità + monetario − riserva). L'importo da investire ora è quota cumulata × "
+        "(spendibile + già investito nell'episodio) − già investito, letto dalle operazioni di Portfolio Performance.",
+        "Serve a decidere prima, senza emozioni: né tutto subito né tutto fermo. La riserva non si tocca mai. «Simula in Interventi» passa l'importo al calcolo, che propone cosa comprare.",
+        "Nei mercati che salgono, aspettare di solito rende meno che investire subito (vedi la prova storica). Il pregio è la disciplina, non un rendimento in più. Non è consulenza finanziaria.",
+    ),
     "interventi": Term(
         "Possibili interventi",
         "Pesi che minimizzano una funzione costo (rischio, sovrapposizione, perdita media nei cinque scenari) dentro i vincoli scelti.",

@@ -14,6 +14,7 @@ from corrtool.config import DATA, config_signature
 from corrtool.ppdata import load_pp, total_series
 
 from . import components as C
+from . import monitor_view
 from . import recap_charts as RC
 from . import theme as T
 from .recap_page import eur, pct
@@ -30,7 +31,7 @@ def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, c
 
 
 SETTINGS = DATA / "interventi.yaml"
-_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_delta", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_narrow", "iv_usd", "iv_step", "iv_unk", "iv_esg_no",
+_KEYS = ["iv_cost", "iv_ter_cap", "iv_tc", "iv_eq", "iv_ai", "iv_ai_free", "iv_scen", "iv_cap", "iv_mon", "iv_ext", "iv_mi", "iv_grow", "iv_narrow", "iv_usd", "iv_step", "iv_unk", "iv_esg_no", "iv_follow", "iv_follow_eq",
          *[f"iv_p{i}" for i in range(5)]]
 _SAVED: dict = {}
 
@@ -74,7 +75,7 @@ def _reset(m0: dict) -> None:
     _SAVED.pop("locked_isin", None)
     _SAVED.pop("nobuy_isin", None)
     _SAVED.pop("use_isin", None)
-    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_narrow=5, iv_usd=10, iv_step=5, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_delta=0, iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
+    st.session_state.update(iv_unk=False, iv_esg_no=False, iv_ext=True, iv_mi=True, iv_grow=False, iv_narrow=5, iv_usd=10, iv_step=5, iv_cost=30, iv_ter_cap=True, iv_tc=0.19, iv_eq=round(m0["azioni"] * 100), iv_ai=100, iv_ai_free=False, iv_scen=50, iv_cap=25,
                             iv_mon=(0, math.ceil(m0["monetario"] * 100)),
                             **{f"iv_p{i}": round(O.DEFAULT_PROBS[n] * 100) for i, n in enumerate(O.SCENARIOS)})
 
@@ -218,22 +219,34 @@ def render(cfg, opener=None) -> None:
                 "ignora costi, tasse e rendimenti futuri. Sono idee da valutare, non ordini.</div>", unsafe_allow_html=True)
 
     # ------------------------------------------------------------ controlli
-    if "iv_delta" not in st.session_state:
+    if "iv_eq" not in st.session_state:
         _reset(m0)
         _SAVED.clear()
         _SAVED.update(_load_saved())
         for k in _KEYS:                                          # riparti dalle ultime scelte salvate
             if k in _SAVED:
                 st.session_state[k] = tuple(_SAVED[k]) if isinstance(_SAVED[k], list) else _SAVED[k]
+        if "iv_eq" not in _SAVED and "iv_delta" in _SAVED:        # vecchio salvataggio (aggressività relativa a oggi) → quota azionaria assoluta
+            st.session_state["iv_eq"] = int(min(max(round((m0["azioni"] + _SAVED["iv_delta"] / 100) * 100), 0), 100))
+    mnt = monitor_view.prepare(cfg, U, str(cfg.pp_file))
+    follow = mnt.follow                                          # flag «Usa il monitor per la liquidità»: liquidità (e azioni) vengono dal gradino attivo
+    if follow:
+        st.session_state["iv_mon"] = tuple(follow["mon"])
     nq0 = m0["beta_nq"]
     with C.box():
         C.section("1 · Che portafoglio vuoi?", ["interventi", "scenari"],
                   "Il punto di partenza è il portafoglio attuale (o le tue ultime scelte, ricordate): con i cursori fermi il calcolo cambia il meno possibile.")
         c1, c2 = st.columns(2)
-        delta = c1.slider("Aggressività: quota azionaria rispetto a oggi", -20, 20, key="iv_delta", format="%+d punti",
-                          help=f"Azioni ↔ obbligazioni. Oggi le azioni sono il {m0['azioni']:.0%} (comprese quelle dei fondi misti); la quota dopo gli "
-                               "interventi resta entro ±2 punti dal valore scelto.")
-        c1.caption(f"Obiettivo: azioni {min(max(m0['azioni'] + delta / 100, 0), 1):.0%}, obbligazioni il resto (liquidità e oro seguono i loro tetti).")
+        eq_extra = follow["extra"] if follow and follow.get("extra") else None   # monitor acceso: oggi + importo da investire, il cursore non conta
+        eq_sel = c1.slider("Aggressività: quota azionaria obiettivo", 0, 100, key="iv_eq", format="%d%%", disabled=bool(eq_extra),
+                           help=f"Azioni ↔ obbligazioni, in assoluto. Oggi le azioni sono il {m0['azioni']:.0%} (comprese quelle dei fondi misti); la quota dopo gli "
+                                "interventi resta entro ±2 punti dal valore scelto. Lo stesso valore è il target azionario del monitor dai massimi: le obbligazioni "
+                                "sono il resto dopo liquidità e oro.")
+        if eq_extra:
+            c1.caption(f"Monitor acceso: obiettivo azioni {min(m0['azioni'] + eq_extra, 1):.0%} (oggi {m0['azioni']:.0%} + importo da investire); "
+                       f"il cursore ({eq_sel}%) vale quando non c'è nulla da investire.")
+        else:
+            c1.caption(f"Obiettivo: azioni {eq_sel}% (oggi {m0['azioni']:.0%}), obbligazioni il resto (liquidità e oro seguono i loro tetti).")
         ai = c2.slider("Esposizione all'onda AI rispetto a oggi", 30, 150, key="iv_ai", format="%d%%", disabled=st.session_state.get("iv_ai_free", False),
                        help=f"Sensibilità al Nasdaq-100: oggi il portafoglio perderebbe circa {pct(abs(m0['stress_nq']))} se calasse del 30%. "
                             "100% = come oggi; sopra, più esposto al boom (e alla bolla); sotto, più protetto.")
@@ -241,9 +254,18 @@ def render(cfg, opener=None) -> None:
         free_ai = st.session_state.get("iv_ai_free", False)
         c2.caption("Esposizione AI libera." if free_ai else
                    f"Perdita se il Nasdaq-100 cala del 30%: tra {pct(0.3 * nq0 * ai / 100 * 0.9)} e {pct(0.3 * nq0 * ai / 100 * 1.1)} (oggi {pct(0.3 * nq0)}).")
-        mon = st.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%",
+        mon = st.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%", disabled=bool(follow),
                         help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
                              "rifugio gratuito e ne accumulerebbe troppi.")
+        f1, f2 = st.columns([3, 2], vertical_alignment="center")
+        f1.toggle("Segui il monitor dai massimi per la liquidità", key="iv_follow",
+                  help="Acceso: appare la scheda «Monitor dai massimi» sotto e «Liquidità e monetario dopo» si imposta da sola secondo il gradino attivo "
+                       "(non sotto la riserva); il cursore si blocca. Spento: la liquidità la decidi tu.")
+        if st.session_state.get("iv_follow", False):
+            f2.checkbox("e alza le azioni di pari importo", key="iv_follow_eq",
+                        help="Se la liquidità scende, i soldi vanno in azioni: l'aggressività sale di conseguenza. Senza, il calcolo li distribuisce dove vuole.")
+        with st.expander("Regole degli acquisti sui cali: gradini, riserva, target"):
+            monitor_view.rules_panel(mnt)
         names = {k: n for k, n in U.meta["name"].items() if U.meta.loc[k, "held"] and k != O.CASH_KEY}
         if "iv_locked" not in st.session_state:
             sv = _isin_to_keys(U, _SAVED.get("locked_isin"))
@@ -331,8 +353,10 @@ def render(cfg, opener=None) -> None:
                 for i, n in enumerate(O.SCENARIOS):
                     cols[i].slider(n, 0, 100, key=f"iv_p{i}", format="%d")
                 st.caption("I pesi si normalizzano a 100. Alzare «Bolla AI» fa pesare di più quel rischio nella ricerca dei pesi: è il modo per dire quanto ci credi.")
+    if st.session_state.get("iv_follow", False):             # la scheda compare solo con il flag acceso
+        monitor_view.card(mnt)
     probs = {n: st.session_state.get(f"iv_p{i}", 0) for i, n in enumerate(O.SCENARIOS)}
-    e_t = m0["azioni"] + delta / 100
+    e_t = min(m0["azioni"] + eq_extra, 1.0) if eq_extra else eq_sel / 100
     nq_cap = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 1.1
     nq_floor = None if (free_ai or not U.nq_name) else nq0 * ai / 100 * 0.9
     P = O.Params(equity=(min(max(e_t - 0.02, 0.0), 1.0), min(max(e_t + 0.02, 0.0), 1.0)), max_weight=cap / 100, turnover=0.6,

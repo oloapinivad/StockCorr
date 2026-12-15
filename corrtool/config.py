@@ -51,6 +51,7 @@ class Config:
     cash: Instrument | None = None   # liquidità di riferimento (indice di Sharpe): non è un riferimento di correlazione
     portfolio_source: str = "manuale"          # "pp" = posizioni e pesi letti da Portfolio Performance, "manuale" = config.yaml / portfolio.yaml
     portfolio_warnings: list[str] = field(default_factory=list)
+    monitor: dict = field(default_factory=dict)  # sezione `monitor:` di config.yaml (monitor dai massimi): vedi corrtool/monitor.py
 
 
 def config_source(path: Path | None = None) -> Path:
@@ -140,6 +141,7 @@ def load_config(path: Path | None = None) -> Config:
         cash=cash,
         portfolio_source=source,
         portfolio_warnings=pp_warns,
+        monitor=raw.get("monitor") or {},
     )
 
 

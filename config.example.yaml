@@ -80,3 +80,13 @@ portfolio:
 known_isins:
   IE00BJ5JNZ06: CBUF.DE    # iShares MSCI World Health Care Sector Advanced (WHCS)
   FR0010754200: C3M.PA     # Amundi Euro Government Bond 0-6M
+
+# Monitor dai massimi (pagina Interventi): gradini di acquisto con la liquidità quando le azioni mondiali (equity_reference) calano dal massimo.
+# Regole fissate a freddo: l'app dice solo quale gradino è scattato. La riserva non viene mai proposta per acquisti.
+monitor:
+  reserve_eur: 5000          # liquidità (conto + monetario) che non si tocca mai
+  levels: [7, 12, 20, 30]    # calo dal massimo (punti %) che fa scattare ogni gradino
+  shares: [20, 25, 25, 30]   # quota (%) della liquidità spendibile sbloccata da ciascun gradino (somma 100)
+  rearm: 3                   # i gradini si riarmano quando l'indice torna entro questi punti dal massimo
+  max_position: 25           # tetto di peso per posizione (%), oltre scatta il segnale di ribilanciamento
+  band: 5                    # scostamento (punti) dal target di classe oltre il quale scatta il segnale
