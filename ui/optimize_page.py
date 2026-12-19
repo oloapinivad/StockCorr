@@ -1,6 +1,8 @@
 """Pagina «Interventi»: spunti algebrici per riequilibrare il portafoglio reale (vincoli scelti dall'utente, ESG sempre rispettato)."""
 from __future__ import annotations
 
+import re
+
 import math
 from dataclasses import replace
 
@@ -11,7 +13,7 @@ import yaml
 from corrtool import external as X
 from corrtool import optimize as O
 from corrtool.config import DATA, config_signature
-from corrtool.ppdata import load_pp, total_series
+from corrtool.ppdata import BROKER_EXT, load_pp, total_series
 
 from . import components as C
 from . import monitor_view
@@ -25,6 +27,11 @@ ESG_LAB = {O.ESG_OK: "ESG ok", O.ESG_NO: "non ESG", O.ESG_NEUTRAL: "neutro (BTP,
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Costruisco l'universo dei titoli...")
+def _fixed(U: "O.Universe", key: str, name: str) -> bool:
+    """Posizione da non toccare di default: BTP (si tengono a scadenza) e titoli senza storia vera dei prezzi (il calcolo non sa come si muovono)."""
+    return bool(re.match(r"B\.?T\.?P\b", name.strip(), re.I)) or bool("proxy" in U.meta and U.meta.loc[key, "proxy"])
+
+
 def universe(pp_file: str, mtime: float, signature: tuple, use_external: bool, cand_stamp: float = 0.0, etfplus: bool = True) -> tuple[O.Universe, list[str]]:
     ext, why = X.load(etfplus=etfplus) if use_external else ([], [])
     return O.build_universe(load_pp(pp_file), external=ext, etfplus=etfplus), why
@@ -228,7 +235,10 @@ def render(cfg, opener=None) -> None:
                 st.session_state[k] = tuple(_SAVED[k]) if isinstance(_SAVED[k], list) else _SAVED[k]
         if "iv_eq" not in _SAVED and "iv_delta" in _SAVED:        # vecchio salvataggio (aggressività relativa a oggi) → quota azionaria assoluta
             st.session_state["iv_eq"] = int(min(max(round((m0["azioni"] + _SAVED["iv_delta"] / 100) * 100), 0), 100))
-    mnt = monitor_view.prepare(cfg, U, str(cfg.pp_file))
+    snap = cfg.pp_file.suffix.lower() in BROKER_EXT          # elenco titoli del broker: niente operazioni, quindi niente monitor dai massimi
+    mnt = monitor_view.Monitor() if snap else monitor_view.prepare(cfg, U, str(cfg.pp_file))
+    if snap:
+        st.session_state["iv_follow"] = False
     follow = mnt.follow                                          # flag «Usa il monitor per la liquidità»: liquidità (e azioni) vengono dal gradino attivo
     if follow:
         st.session_state["iv_mon"] = tuple(follow["mon"])
@@ -257,19 +267,20 @@ def render(cfg, opener=None) -> None:
         mon = st.slider("Liquidità e monetario dopo", 0, 100, key="iv_mon", format="%d%%", disabled=bool(follow),
                         help=f"Conto + fondi monetari (XEON): oggi {m0['monetario']:.0%}. Di default non può crescere: il calcolo li vedrebbe come "
                              "rifugio gratuito e ne accumulerebbe troppi.")
-        f1, f2 = st.columns([3, 2], vertical_alignment="center")
-        f1.toggle("Segui il monitor dai massimi per la liquidità", key="iv_follow",
-                  help="Acceso: appare la scheda «Monitor dai massimi» sotto e «Liquidità e monetario dopo» si imposta da sola secondo il gradino attivo "
-                       "(non sotto la riserva); il cursore si blocca. Spento: la liquidità la decidi tu.")
-        if st.session_state.get("iv_follow", False):
-            f2.checkbox("e alza le azioni di pari importo", key="iv_follow_eq",
-                        help="Se la liquidità scende, i soldi vanno in azioni: l'aggressività sale di conseguenza. Senza, il calcolo li distribuisce dove vuole.")
-        with st.expander("Regole degli acquisti sui cali: gradini, riserva, target"):
-            monitor_view.rules_panel(mnt)
+        if not snap:
+            f1, f2 = st.columns([3, 2], vertical_alignment="center")
+            f1.toggle("Segui il monitor dai massimi per la liquidità", key="iv_follow",
+                      help="Acceso: appare la scheda «Monitor dai massimi» sotto e «Liquidità e monetario dopo» si imposta da sola secondo il gradino attivo "
+                           "(non sotto la riserva); il cursore si blocca. Spento: la liquidità la decidi tu.")
+            if st.session_state.get("iv_follow", False):
+                f2.checkbox("e alza le azioni di pari importo", key="iv_follow_eq",
+                            help="Se la liquidità scende, i soldi vanno in azioni: l'aggressività sale di conseguenza. Senza, il calcolo li distribuisce dove vuole.")
+            with st.expander("Regole degli acquisti sui cali: gradini, riserva, target"):
+                monitor_view.rules_panel(mnt)
         names = {k: n for k, n in U.meta["name"].items() if U.meta.loc[k, "held"] and k != O.CASH_KEY}
         if "iv_locked" not in st.session_state:
             sv = _isin_to_keys(U, _SAVED.get("locked_isin"))
-            st.session_state.iv_locked = sv if sv is not None else [k for k, n in names.items() if n.upper().startswith("B.T.P.")]
+            st.session_state.iv_locked = sv if sv is not None else [k for k, n in names.items() if _fixed(U, k, n)]
         st.session_state.iv_locked = [k for k in st.session_state.iv_locked if k in names]
         locked = st.multiselect("Posizioni da non vendere", list(names), key="iv_locked", format_func=names.get,
                                 help="Non si vendono né si riducono, ma il calcolo può comprarne ancora. Di default i BTP (si tengono fino alla scadenza). "
@@ -277,7 +288,7 @@ def render(cfg, opener=None) -> None:
         allnames = {k: n for k, n in U.meta["name"].items() if k != O.CASH_KEY and U.meta.loc[k, "tipo"] != "riferimento"}
         if "iv_nobuy" not in st.session_state:
             sv = _isin_to_keys(U, _SAVED.get("nobuy_isin"))
-            st.session_state.iv_nobuy = sv if sv is not None else [k for k, n in allnames.items() if n.upper().startswith("B.T.P.")]
+            st.session_state.iv_nobuy = sv if sv is not None else [k for k, n in allnames.items() if _fixed(U, k, n)]
         st.session_state.iv_nobuy = [k for k in st.session_state.iv_nobuy if k in allnames]
         nobuy = st.multiselect("Titoli che non si possono comprare", list(allnames), key="iv_nobuy", format_func=allnames.get,
                                help="Non acquistabili (es. i BTP Premio, non più sul mercato, o fondi che il tuo broker non offre): possono restare o scendere, "
@@ -408,8 +419,12 @@ def render(cfg, opener=None) -> None:
             C.insight(f"Con più azioni la volatilità sale da {pct(b['vol'])} a {pct(a['vol'])}: è il prezzo del profilo scelto.")
         if a["esg_unk"] > b["esg_unk"] + 0.005:
             C.insight("Aumentano i titoli non ancora valutati ESG: controlla la loro scheda prima di agire.", warn=True)
-        if U.filled:
-            C.insight("Storia corta, rendimenti completati con la media di titoli simili: " + ", ".join(U.filled) + ".")
+        nohist = [n for k, n in U.meta["name"].items() if "proxy" in U.meta and U.meta.loc[k, "proxy"]]
+        if nohist:
+            C.insight("Senza storia dei prezzi (nessuna quotazione utilizzabile, es. BTP): " + ", ".join(nohist) + ". Contano per valore e volatilità "
+                      "(rendimenti medi dei simili), ma restano fermi e non entrano nella sovrapposizione.")
+        if [f for f in U.filled if f not in nohist]:
+            C.insight("Storia corta, rendimenti completati con la media di titoli simili: " + ", ".join(f for f in U.filled if f not in nohist) + ".")
 
     with C.box():
         C.section("4 · Operazioni suggerite", sub=f"Patrimonio considerato: {eur(U.total)} (titoli e liquidità; fondo pensione escluso).")

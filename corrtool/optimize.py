@@ -197,7 +197,8 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
                 continue
             ref = True
         wr = S.weekly_returns(pr).iloc[-weeks:]
-        if len(wr) < (8 if held else MIN_WEEKS):          # i titoli già in portafoglio contano sempre (anche se recenti)
+        snap_held = held and getattr(pp, "snapshot", False)     # elenco titoli del broker: un titolo senza storia (BTP, ETF senza ticker) resta nell'universo con i rendimenti medi dei simili
+        if len(wr) < (8 if held else MIN_WEEKS) and not snap_held:          # i titoli già in portafoglio contano sempre (anche se recenti)
             continue
         rets[uid] = wr
         rows.append({"key": uid, "name": r["name"].strip(), "isin": r["isin"], **{k: mix.get(k, 0.0) for k in KLASS},
@@ -216,10 +217,11 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
     ov = _ter_overrides()
     meta["ter"] = [_ter(r.isin, r.name, bool(getattr(r, "stock", False)), r.tipo, ov) for r in meta.itertuples()]
     # asse dei tempi comune: le ultime `weeks` settimane (venerdì) fino all'ultima disponibile
-    end = max(r.index[-1] for r in rets.values())
+    end = max(r.index[-1] for r in rets.values() if len(r))
     idx = pd.date_range(end=end, periods=weeks, freq="W-FRI")
     R = pd.DataFrame({k: r.reindex(idx) for k, r in rets.items()})
     filled = []
+    proxy_keys = {k for k, r in rets.items() if len(r) == 0}
     dom = meta[list(KLASS)].idxmax(axis=1)
     full = [c for c in R.columns if R[c].notna().mean() >= 0.95]
     for c in R.columns:
@@ -244,6 +246,7 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
             return pd.Series(0.0, index=R.columns)
         return pd.Series({c: float(np.cov(R[c], R[k])[0, 1] / np.var(R[k], ddof=1)) if R[c].std() > 0 else 0.0 for c in R.columns})
     meta = meta.loc[R.columns]
+    meta["proxy"] = [k in proxy_keys for k in meta.index]    # nessuna storia vera: rendimenti presi dai simili, vale solo per volatilità e scenari
     meta["usd"] = [is_usd_bond(n, b) for n, b in zip(meta["name"], meta["obbligazioni"])]
     return Universe(meta, R, cov, corr, betas(nq), betas(mk), filled, meta.loc[nq, "name"] if nq else None, meta.loc[mk, "name"] if mk else None,
                     _usd_returns(R.index))
@@ -251,14 +254,20 @@ def build_universe(pp: PPData, weeks: int = 156, max_age_days: int = 10, externa
 
 # ---------------------------------------------------------------- metriche
 
+def _proxy(U: Universe) -> np.ndarray:
+    return U.meta["proxy"].fillna(False).astype(bool).to_numpy() if "proxy" in U.meta else np.zeros(len(U.meta), bool)
+
+
 def metrics(U: Universe, w: pd.Series) -> dict:
     w = w.reindex(U.meta.index).fillna(0.0)
     wv = w.to_numpy()
     var = float(wv @ U.cov.to_numpy() @ wv)
     risky = U.meta.index != CASH_KEY
     wr = w[risky]
-    off = float(wr.to_numpy() @ U.corr.loc[risky, risky].to_numpy() @ wr.to_numpy() - (wr ** 2).sum())
-    den = float(wr.sum() ** 2 - (wr ** 2).sum())
+    ovl = risky & ~_proxy(U)                                  # la sovrapposizione non conta i titoli senza storia vera (correlazioni inventate)
+    wo = w[ovl]
+    off = float(wo.to_numpy() @ U.corr.loc[ovl, ovl].to_numpy() @ wo.to_numpy() - (wo ** 2).sum())
+    den = float(wo.sum() ** 2 - (wo ** 2).sum())
     sr = U.meta["srri"]
     ok = sr.notna() & risky
     port_r = (U.ret * w).sum(axis=1)
@@ -281,7 +290,8 @@ def metrics(U: Universe, w: pd.Series) -> dict:
 
 def duplicates(U: Universe, w: pd.Series, threshold: float = 0.8, min_w: float = 0.01) -> pd.DataFrame:
     """Coppie di posizioni (peso >= min_w) con correlazione >= soglia; `da_rivedere` = la più piccola, `quota` = il suo peso (la parte doppia)."""
-    keys = [k for k in w.index if k != CASH_KEY and w[k] >= min_w]
+    px = U.meta["proxy"] if "proxy" in U.meta else pd.Series(False, index=U.meta.index)
+    keys = [k for k in w.index if k != CASH_KEY and w[k] >= min_w and not px.get(k, False)]
     rows = []
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
@@ -295,7 +305,8 @@ def duplicates(U: Universe, w: pd.Series, threshold: float = 0.8, min_w: float =
 
 def top_pairs(U: Universe, w: pd.Series, n: int = 5, min_w: float = 0.02) -> pd.DataFrame:
     """Le coppie più correlate tra le posizioni con peso almeno `min_w`."""
-    keys = [k for k in w.index if k != CASH_KEY and w[k] >= min_w]
+    px = U.meta["proxy"] if "proxy" in U.meta else pd.Series(False, index=U.meta.index)
+    keys = [k for k in w.index if k != CASH_KEY and w[k] >= min_w and not px.get(k, False)]
     rows = []
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
@@ -422,11 +433,12 @@ def _solve(U: Universe, P: Params, fixed: dict[str, float] | None = None):
         return None, N
     cov, corr = U.cov.to_numpy(), U.corr.to_numpy()
     risky = np.array([k != CASH_KEY for k in U.meta.index])
+    ovl = risky & ~_proxy(U)
     var0 = max(float(w0 @ cov @ w0), 1e-8)
-    R0 = corr * np.outer(risky, risky)
+    R0 = corr * np.outer(ovl, ovl)
     np.fill_diagonal(R0, 0.0)
     t = P.risk_vs_overlap
-    rk = risky.astype(float)
+    rk = ovl.astype(float)
     S, pr = scenario_matrix(U, P)                              # (scenari × posizioni), probabilità normalizzate; None senza fattori
     sig = P.scen_weight if S is not None else 0.0
     scen0 = max(_shortfall(S, pr, w0), 1e-6) if S is not None else 1.0
@@ -434,7 +446,7 @@ def _solve(U: Universe, P: Params, fixed: dict[str, float] | None = None):
     is_cash = np.array([k == CASH_KEY for k in U.meta.index], float)
     # penalità graduata: cresce con quanto la correlazione supera la soglia (0 alla soglia, 1 a correlazione 1), così una posizione-cardine
     # moderatamente correlata con molte altre non viene smantellata
-    Dup = (np.clip((corr - P.pair_threshold) / max(1 - P.pair_threshold, 1e-6), 0, 1) * ~np.eye(N, dtype=bool) * np.outer(risky, risky)) if P.pair_weight > 0 else np.zeros((N, N))
+    Dup = (np.clip((corr - P.pair_threshold) / max(1 - P.pair_threshold, 1e-6), 0, 1) * ~np.eye(N, dtype=bool) * np.outer(ovl, ovl)) if P.pair_weight > 0 else np.zeros((N, N))
 
     def overlap(w):                       # correlazione media (pesata) tra coppie di posizioni rischiose, come in `metrics`
         s = w @ rk

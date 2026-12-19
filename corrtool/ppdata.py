@@ -33,8 +33,12 @@ class PPData:
     taxonomies: dict[str, dict[str, list[tuple[tuple[str, ...], float]]]] = field(default_factory=dict)
     # taxonomies[nome][uuid] = [(percorso dalla radice escluso, peso 0..1), ...]
     currency: str = "EUR"
+    snapshot: bool = False              # True = fotografia da un elenco titoli del broker (niente storia: vedi corrtool/snapshot.py)
+    owner: str = ""
+    warnings: list = field(default_factory=list)
 
 
+BROKER_EXT = (".xls", ".xlsx")
 PENSION_RE = re.compile(r"perseo|pension|previdenz", re.I)    # conti che sono un fondo pensione, non liquidità
 
 
@@ -145,6 +149,9 @@ def load_pp(pp_file) -> PPData:
     p = Path(pp_file).expanduser()
     if not p.exists():
         raise FileNotFoundError(f"File di Portfolio Performance non trovato: {p}")
+    if p.suffix.lower() in BROKER_EXT:               # elenco titoli del broker (Excel): portafoglio «istantanea», niente storia
+        from .snapshot import load_snapshot_cached
+        return load_snapshot_cached(str(p), p.stat().st_mtime)
     return _load(str(p), p.stat().st_mtime)
 
 

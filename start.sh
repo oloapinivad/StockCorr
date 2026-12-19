@@ -28,5 +28,18 @@ if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$SUM" ]; then
 fi
 
 export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
-echo "StockCorr si apre nel browser su http://localhost:8501  (Ctrl+C per chiudere)"
-exec .venv/bin/python -m streamlit run app.py "$@"
+# Utenti: ./start.sh            → si apre sull'ultimo utente usato; il selettore in cima alla pagina cambia utente (un utente = una cartella in profili/)
+#         ./start.sh anna  → si apre direttamente su quell'utente
+PORT=8501
+if [ -n "$1" ] && [ "${1#-}" = "$1" ]; then
+  PROFILE="$1"; shift
+  if [ ! -d "profili/$PROFILE" ]; then
+    echo "Utente «$PROFILE» non trovato. Crealo con:  .venv/bin/python tools/new_profile.py $PROFILE <file.xls>"
+    exit 1
+  fi
+  export STOCKCORR_HOME="$PWD/profili/$PROFILE"
+fi
+# se la porta è occupata (es. un'istanza già aperta) si usa la prima libera successiva
+while lsof -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 && [ "$PORT" -lt 8520 ]; do PORT=$((PORT + 1)); done
+echo "StockCorr si apre nel browser su http://localhost:$PORT  (Ctrl+C per chiudere)"
+exec .venv/bin/python -m streamlit run app.py --server.port "$PORT" "$@"

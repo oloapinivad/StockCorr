@@ -8,6 +8,9 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+import profiles
+profiles.sync(st.session_state)       # utente attivo: va deciso PRIMA di importare corrtool/ui (la cartella dati è fissata all'import)
+
 from corrtool import esg as E
 from corrtool import etfinfo
 from corrtool import history
@@ -1003,15 +1006,17 @@ def page_setup():
                  "Inserisci le tue posizioni: l'app costruisce il portafoglio con questi pesi e giudica ogni nuovo titolo "
                  "rispetto a lui. I dati restano sul tuo computer.")
     pp_ok = cfg.pp_file is not None and cfg.pp_file.exists()
+    broker = pp_ok and cfg.pp_file.suffix.lower() in (".xls", ".xlsx")        # elenco titoli del broker invece di Portfolio Performance
+    src_label = "Elenco titoli del broker (pesi reali)" if broker else "Portfolio Performance (pesi reali)"
     data_box()
 
     def _set_src():
-        set_portfolio_source("pp" if st.session_state.pf_src.startswith("Portfolio") else "manuale")
+        set_portfolio_source("pp" if st.session_state.pf_src == src_label else "manuale")
         st.cache_data.clear()
         st.session_state.pop("pf_df", None)
         st.session_state.refresh += 1
 
-    st.radio("Da dove leggere il portafoglio", ["Portfolio Performance (pesi reali)", "Manuale (lo scrivo io)"], horizontal=True,
+    st.radio("Da dove leggere il portafoglio", [src_label, "Manuale (lo scrivo io)"], horizontal=True,
              index=0 if cfg.portfolio_source == "pp" else 1, key="pf_src", on_change=_set_src, disabled=not pp_ok,
              help="Con Portfolio Performance le posizioni e i pesi sono quelli reali (titoli con quote > 0, fondo pensione escluso), "
                   "aggiornati a ogni apertura del file: Cerca un titolo, Recap e Interventi usano lo stesso portafoglio.")
@@ -1021,7 +1026,8 @@ def page_setup():
         st.warning(w_)
     if cfg.portfolio_source == "pp":
         with C.box():
-            C.section("Posizioni lette da Portfolio Performance", None,
+            C.section("Posizioni lette dall'elenco titoli del broker" if broker else "Posizioni lette da Portfolio Performance", None,
+                      "Nessuna modifica da fare qui: cambiano quando cambia il file (sostituisci titoli.xls con una nuova esportazione). I pesi sono sul valore dei titoli (liquidità esclusa)." if broker else
                       "Nessuna modifica da fare qui: cambiano quando cambia il file. I pesi sono sul valore dei titoli (liquidità e fondo pensione esclusi).")
             st.dataframe(C.zebra(pd.DataFrame([{"Posizione": p.name, "ISIN": p.isin, "Peso %": round(p.weight, 2), "Classe": p.asset_class}
                                        for p in cfg.portfolio])), hide_index=True, width="stretch")
@@ -1134,6 +1140,7 @@ PAGES = {
     "guide": st.Page(page_guide, title="Guida", icon="📖", url_path="guida"),
 }
 C.header()
+C.profile_selector()
 C.reset_boxes()
 C.enable_links()
 st.navigation(list(PAGES.values()), position="top").run()

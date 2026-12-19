@@ -17,6 +17,11 @@ __pycache__/
 .venv/
 dist/
 
+# profili degli altri utenti (dati personali)
+profili/
+*.xls
+*.xlsx
+
 # file di Portfolio Performance e simili (dati finanziari personali)
 *.xml
 *.portfolio

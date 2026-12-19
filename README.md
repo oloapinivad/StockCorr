@@ -88,6 +88,26 @@ di quanto è sceso l'azionario mondiale (`equity_reference`, di solito ACWI) dal
 
 Non è un'indicazione di mercato né consulenza: il calo dal massimo non dice se continuerà.
 
+## Più utenti (profili)
+
+Ogni utente ha la sua cartella in `profili/<nome>/` (non va su git) con configurazione, portafoglio, cache e scelte. In cima all'app il selettore **Utente** passa
+dall'uno all'altro; l'app si apre sull'ultimo usato. Un nuovo utente:
+
+```bash
+.venv/bin/python tools/new_profile.py anna "/percorso/Lista titoli.xls" --cash 5000
+./start.sh anna        # facoltativo: apre direttamente su quell'utente
+```
+
+Cambiando utente l'app ricarica i suoi dati: non tenere due schede del browser su utenti diversi usate insieme (per lavorare in parallelo avvia due `./start.sh`).
+Se hai già dati nella cartella del progetto (config.yaml, portfolio.yaml, cache/...) spostali in `profili/<nome>/` e comparirà il tuo utente.
+
+Chi non usa Portfolio Performance può partire dall'elenco titoli del broker (`.xls` o `.xlsx`, esportazione «Lista titoli»): l'app ne ricava posizioni,
+pesi e controvalori, i prezzi storici da Yahoo e le classificazioni dal nome e da justETF. È una **fotografia di oggi**: «Recap» mostra valore, composizione e
+rischio attuali (niente rendimento nel tempo, versato o anno per anno) e «Interventi» funziona senza il monitor dai massimi. I titoli senza quotazione
+utilizzabile (BTP) contano nel valore ma restano fermi. Le classificazioni sono approssimate: si correggono in `profili/<nome>/classificazione.yaml`
+(`ISIN: {kind: Azione/Europa, regione: ..., rischio: 4, tipo: ..., sostenibilita: B, nome: ...}`) e i ticker in `isin_map.yaml`. Per aggiornare il portafoglio
+si sostituisce `titoli.xls` con una nuova esportazione. Serve `xlrd` (già nei requisiti). Dell'elenco titoli escono solo ISIN e ticker, verso Yahoo e justETF.
+
 ## Come si legge il giudizio
 
 Sei verdetti, ciascuno da −2 a +2. La sintesi è la media dei **primi quattro**; gli ultimi due guardano solo al passato e sono mostrati come contesto:

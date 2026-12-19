@@ -7,7 +7,7 @@ import streamlit as st
 from corrtool import glossary as G
 from corrtool import recap as R
 from corrtool.config import config_signature
-from corrtool.ppdata import load_pp, position_table, total_series, values_by_security
+from corrtool.ppdata import BROKER_EXT, load_pp, position_table, total_series, values_by_security
 
 from . import components as C
 from . import recap_charts as RC
@@ -48,12 +48,17 @@ def _slice(df, years):
 
 
 def render(cfg) -> None:
+    snap = cfg.pp_file is not None and cfg.pp_file.suffix.lower() in BROKER_EXT
     C.page_title("Recap del portafoglio",
+                 "Valore, composizione e rischio di oggi del portafoglio, dall'elenco titoli del broker (il file è solo letto)." if snap else
                  "Valore, composizione e rischio del portafoglio reale, ricostruiti dalle transazioni e dai prezzi di Portfolio "
                  "Performance (il file è solo letto). Le classificazioni sono quelle attuali dei titoli, applicate anche al passato.")
     if cfg.pp_file is None or not cfg.pp_file.exists():
         st.info("Serve il file di Portfolio Performance: imposta `portfolio_performance_file` in config.yaml o nelle opzioni "
                 "avanzate di «Il mio portafoglio».", icon="ℹ️")
+        return
+    if cfg.pp_file.suffix.lower() in BROKER_EXT:           # elenco titoli del broker: una fotografia, senza storia
+        render_snapshot(cfg)
         return
     try:
         D = recap_data(str(cfg.pp_file), cfg.pp_file.stat().st_mtime, config_signature())
@@ -240,3 +245,72 @@ def _composition_insights(dim: str, now: pd.Series, D: dict) -> list[tuple[str, 
     if w.get(R.UNCL, 0) > 0.02:
         out.append((f"Il {w[R.UNCL]:.0%} non ha questa classificazione in Portfolio Performance: assegnala nelle tassonomie per completare il quadro.", False))
     return out
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Leggo l'elenco titoli e i prezzi...")
+def snapshot_data(path: str, mtime: float, signature: tuple) -> dict:
+    pp = load_pp(path)
+    vals = values_by_security(pp).iloc[-1:]
+    ts = total_series(pp).iloc[-1:]
+    expo = {d: R.exposure(pp, vals, ts["liquidita"], d, ts["pensione"]) for d in DIMS}
+    expo["tipo_obbl"] = R.exposure(pp, vals, ts["liquidita"], "tipo_obbl", ts["pensione"])
+    pos = position_table(pp)
+    br = pp.broker
+    pos["pl"] = [float(br.loc[i, "pl_abs"]) if i in br.index and pd.notna(br.loc[i, "pl_abs"]) else p for i, p in zip(pos["isin"], pos["pl"])]
+    pos["pl_pct"] = [float(br.loc[i, "pl_pct"]) / 100 if i in br.index and pd.notna(br.loc[i, "pl_pct"]) else p for i, p in zip(pos["isin"], pos["pl_pct"])]
+    sec = pp.securities.set_index("isin") if "isin" in pp.securities else pp.securities
+    return {"ts": ts, "expo": expo, "pos": pos, "asof": pp.asof, "owner": pp.owner, "warnings": list(pp.warnings),
+            "hist": {r["isin"]: len(pp.prices.get(u, [])) for u, r in pp.securities.iterrows()}}
+
+
+def render_snapshot(cfg) -> None:
+    """Recap per un portafoglio letto da un elenco titoli del broker: valore, composizione e rischio di OGGI. Niente rendimento nel tempo,
+    versato, anno per anno o proiezione (il file non ha operazioni né storia: inventarli sarebbe sbagliato)."""
+    try:
+        D = snapshot_data(str(cfg.pp_file), cfg.pp_file.stat().st_mtime, config_signature())
+    except Exception as e:
+        st.error(f"Non riesco a leggere l'elenco titoli: {e}")
+        return
+    ts, pos = D["ts"].iloc[-1], D["pos"]
+    for w in D["warnings"]:
+        C.insight(w, warn=True)
+    st.caption(f"Fotografia al {D['asof']:%d/%m/%Y} da {cfg.pp_file.name}. Il file non contiene operazioni né storia: rendimento nel tempo, versato e "
+               "anno per anno non ci sono. La liquidità non è nel file: si indica con `cash_eur` nel config del profilo.")
+    gain = float(pos["pl"].sum())
+    C.kpis([
+        ("Valore attuale", eur(ts["valore"]), f"titoli {eur(ts['titoli'])} · liquidità {eur(ts['liquidita'])}", "Titoli ai prezzi dell'ultimo giorno più la liquidità indicata", "r-comp"),
+        ("Utile non realizzato", eur(gain, True), pct(gain / float(pos["cost"].sum()), 1, True) + " sul costo" if pos["cost"].sum() > 0 else "",
+         "Come dichiarato dal broker: valore meno prezzo di carico medio", "r-pos"),
+        ("Posizioni", str(len(pos)), "titoli in portafoglio", G.TERMS["neff"].short, "r-rischio"),
+    ])
+    with C.box():
+        C.section("Come è composto", ["srri"], anchor="r-comp", sub="Oggi, secondo le classificazioni dedotte dal nome e da justETF (correggibili in classificazione.yaml)")
+        dim = st.segmented_control("Raggruppa per", DIMS, format_func=lambda d: {
+            "classe": "Classe", "geografia": "Area geografica", "rischio": "Rischio 1-7", "strumento": "Strumento",
+            "emittente": "Tipo di emittente", "gestore": "Gestore"}[d], default="classe", key="rc_dim") or "classe"
+        e = D["expo"][dim]
+        e = e[R.order_labels(dim, e.columns)] if dim == "rischio" else e
+        now = e.iloc[-1]
+        st.plotly_chart(RC.donut(now, dim=dim), width="stretch", key=f"rc_donut_{dim}")
+        for text, warn in _composition_insights(dim, now, D):
+            C.insight(text, warn=warn)
+    with C.box():
+        C.section("Rischio", ["srri", "neff"], anchor="r-rischio", sub="Rischio dichiarato dei fondi (scala 1-7) e concentrazione sulle posizioni")
+        ar = R.avg_risk(D["expo"]["rischio"])
+        conc = R.concentration(pos.set_index("uuid")["value"])
+        C.kpis([
+            ("Rischio medio ora", f"{ar.dropna().iloc[-1]:.1f} / 7" if len(ar.dropna()) else "–", "media pesata, senza liquidità", G.TERMS["srri"].short),
+            ("Posizioni aperte", str(conc["n"]), f"numero effettivo {conc['n_eff']:.1f}", G.TERMS["neff"].short),
+            ("Prima posizione", pct(conc["top1"], 0), "del valore investito", G.TERMS["neff"].short),
+            ("Prime cinque", pct(conc["top5"], 0), "del valore investito", G.TERMS["neff"].short),
+        ])
+    with C.box():
+        C.section("Posizioni aperte", None, anchor="r-pos", sub="Controvalore, peso e utile non realizzato dichiarati dal broker")
+        p = pos.sort_values("value", ascending=False)
+        tot = p["value"].sum()
+        C.simple_table(["Posizione", "Valore", "Peso", "Costo", "Utile non realizzato", "Storia prezzi"],
+                       [[r["name"], eur(r["value"]), pct(r["value"] / tot, 1), eur(r["cost"]),
+                         f"{eur(r['pl'], True)} ({pct(r['pl_pct'], 1, True)})",
+                         f"{D['hist'].get(r['isin'], 0) // 52} anni" if D['hist'].get(r['isin'], 0) > 1 else "solo ultimo prezzo"] for _, r in p.iterrows()])
+        st.caption("«Solo ultimo prezzo»: titolo senza quotazione utilizzabile su Yahoo (es. BTP): conta nel valore e nella composizione, non nelle correlazioni. "
+                   "Per associare un ticker a mano: `isin_map.yaml` del profilo.")

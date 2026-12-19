@@ -42,15 +42,22 @@ def yahoo_prices(ticker: str, max_age_hours: float = 20, refresh: bool = False) 
     return s
 
 
+FX_CURRENCIES = ("USD", "GBP", "CHF")
+
+
 def to_eur(s: pd.Series, currency: str | None) -> pd.Series:
-    """Serie di prezzi in EUR. EUR (o valuta ignota) resta com'è; USD si converte con EURUSD=X di Yahoo (dollari per euro),
-    usando l'ultimo cambio noto nei giorni senza quotazione. Altre valute: ValueError (non supportate)."""
-    cur = (currency or "EUR").upper()
+    """Serie di prezzi in EUR. EUR (o valuta ignota) resta com'è; USD, GBP (anche in penny, «GBp») e CHF si convertono con il cambio
+    EUR{valuta}=X di Yahoo (unità di valuta per un euro), usando l'ultimo cambio noto nei giorni senza quotazione. Altre valute: ValueError."""
+    raw = (currency or "EUR")
+    cur = raw.upper()
     if cur == "EUR":
         return s
-    if cur != "USD":
-        raise ValueError(f"Valuta {cur} non supportata: servono quotazioni in EUR o USD")
-    fx = yahoo_prices("EURUSD=X")
+    pence = raw in ("GBp", "GBX") or cur == "GBX"
+    if pence:
+        cur, s = "GBP", s / 100.0
+    if cur not in FX_CURRENCIES:
+        raise ValueError(f"Valuta {cur} non supportata: servono quotazioni in EUR, USD, GBP o CHF")
+    fx = yahoo_prices(f"EUR{cur}=X")
     rate = fx.reindex(fx.index.union(s.index)).ffill().bfill().reindex(s.index)
     out = s / rate
     out.name = s.name
@@ -92,6 +99,10 @@ def yahoo_info(ticker: str) -> dict:
 @lru_cache(maxsize=4)
 def _pp_index(path: str, mtime: float) -> dict[str, pd.Series]:
     """Tutte le serie del file PP indicizzate per ISIN (e per nome, in minuscolo)."""
+    if Path(path).suffix.lower() in (".xls", ".xlsx"):          # elenco titoli del broker: prezzi dell'istantanea (Yahoo + ultimo del file)
+        from .ppdata import load_pp
+        pp = load_pp(path)
+        return {r["isin"]: pp.prices[u] for u, r in pp.securities.iterrows() if r["isin"] and u in pp.prices}
     root = ET.parse(path).getroot()
     out: dict[str, pd.Series] = {}
     for sec in root.iter("security"):

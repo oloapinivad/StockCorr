@@ -15,8 +15,26 @@ from . import theme as T
 esc = html.escape
 
 
+def profile_name() -> str:
+    """Nome del profilo aperto: la cartella `profili/<nome>` indicata da STOCKCORR_HOME; vuoto per il profilo principale."""
+    import os
+    from pathlib import Path
+    home = os.environ.get("STOCKCORR_HOME")
+    return Path(home).expanduser().name if home and Path(home).expanduser().parent.name == "profili" else ""
+
+
+def profile_selector() -> None:
+    """Selettore dell'utente (una cartella per utente in profili/): compare solo con più di un profilo. Il cambio lo gestisce `profiles.sync` in cima ad app.py."""
+    import profiles
+    if profiles.multi():
+        st.segmented_control("Utente", profiles.list_profiles(), key="profile", selection_mode="single", label_visibility="collapsed",
+                             help="Ogni utente ha la sua cartella dati in profili/<nome>/")
+
+
 def header() -> None:
-    st.markdown("<div class='app-head'><div class='app-logo'>ρ</div><div><div class='app-title'>StockCorr</div><div class='app-sub'>Quanto un titolo cambia il rischio del portafoglio</div>"
+    chip = ""
+    st.markdown("<div class='app-head'><div class='app-logo'>ρ</div><div><div class='app-title'>StockCorr " + chip +
+                "</div><div class='app-sub'>Quanto un titolo cambia il rischio del portafoglio</div>"
                 "</div></div>", unsafe_allow_html=True)
 
 
